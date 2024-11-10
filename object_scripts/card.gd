@@ -6,13 +6,24 @@ var rank: int
 var face_up: bool = true
 var drag_enabled: bool = true  # Whether the card is draggable
 var scale_factor: float = 0.3
+var anchor_position = Vector2.ZERO
+var anchor_rotation: float = 0.0
+var anchor_scale: float = 0.0
+var prev_anchor = [Vector2.ZERO, 0.0]
+var is_anchored = false
 
 # Internal variables for dragging
 var dragging: bool = false
 var move_up: bool = false
+var moving: bool = false
+var was_moving: bool = false
 var will_flip: bool = false
 var drag_offset = Vector2.ZERO
-
+var diff = Vector2.ZERO
+var speed = 10
+var turn_speed = 0.5
+var scale_speed = 0.1
+var stillness_dist = 1
 # References to Sprite and CollisionShape
  
 var picture_cards = {11: "jack", 12:"queen", 13:"king", 14:"ace", 15:"joker"}
@@ -22,6 +33,9 @@ func _ready():
 	$CollisionShape2D.shape.extents = Vector2(500, 726)  # Adjust the size as needed
 	$Sprite2D.scale = Vector2(scale_factor,scale_factor)
 	update_collision_shape()
+	anchor_position = global_position
+	anchor_rotation = global_rotation_degrees
+	anchor_scale = scale_factor
 
 # Initialize the card with a suit and rank
 func set_card(s: String, r: int):
@@ -62,6 +76,7 @@ func update_card_face():
 # Update the collision shape to match the sprite size
 func update_collision_shape():
 	# Check if the texture is loaded
+	
 	if $Sprite2D.texture:
 		# Get the size of the texture
 		var texture_size: Vector2 = $Sprite2D.texture.get_size()
@@ -70,6 +85,21 @@ func update_collision_shape():
 	else:
 		print("Error: Texture not loaded, cannot update collision shape.")
 
+func set_scale_factor(new_scale_factor):
+	if scale_factor == new_scale_factor:
+		return
+	scale_factor = new_scale_factor
+	$Sprite2D.scale = Vector2(scale_factor,scale_factor)
+	update_collision_shape()
+
+func move_to(pos = null, rot = null, scf = null):
+	if pos:
+		anchor_position = pos
+	if rot:
+		anchor_rotation = rot
+	if scf:
+		anchor_scale = scf 
+		
 func _input_event(viewport, event, shape_idx):
 	if event is InputEventMouseButton:
 		# When left mouse button is pressed, start dragging
@@ -93,6 +123,11 @@ func _input_event(viewport, event, shape_idx):
 		else:
 			# Stop dragging when the left mouse button is released
 			remove_from_group("selected")
+			
+			if dragging && is_anchored:
+				anchor_position = prev_anchor[0]
+				anchor_rotation = prev_anchor[1]
+				
 			dragging = false
 			
 		if add_card :
@@ -110,7 +145,33 @@ func _process(delta):
 		flip()
 		will_flip =false
 	if dragging:
-		if move_up:
+		if move_up:#this marks the start of the movement
 			get_parent().move_child($".",-1)
 			move_up = false
-		global_position = get_global_mouse_position() + drag_offset
+			if is_anchored:
+				prev_anchor = [anchor_position, anchor_rotation]
+		anchor_position = get_global_mouse_position() + drag_offset
+		
+	moving = false 
+	
+	diff = (abs(global_position-anchor_position))
+	if  abs(diff.x)+ abs(diff.y) > stillness_dist || (anchor_position != global_position && was_moving):
+		global_position = lerp(global_position, anchor_position, speed * delta)
+		was_moving = true
+		moving = true
+	
+	if	global_rotation_degrees != anchor_rotation:
+		global_rotation_degrees = lerp(global_rotation_degrees, anchor_rotation, turn_speed * delta)
+		was_moving = true
+		moving = true
+		
+	if scale_factor != anchor_scale: 
+		scale_factor = lerp(scale_factor, anchor_scale, scale_speed * delta)
+		$Sprite2D.scale = Vector2(scale_factor,scale_factor)
+		was_moving = true
+		moving = true
+		
+	if was_moving && !moving:
+		was_moving = false
+		update_collision_shape()
+	

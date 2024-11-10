@@ -1,8 +1,17 @@
-[gd_scene load_steps=3 format=3 uid="uid://b6qm5fy4tkdjp"]
+[gd_scene load_steps=5 format=3 uid="uid://b6qm5fy4tkdjp"]
 
 [ext_resource type="Script" path="res://object_scripts/table.gd" id="1_p67n8"]
 [ext_resource type="PackedScene" uid="uid://ba5oq436bpw4x" path="res://scenes/card.tscn" id="2_djite"]
+[ext_resource type="PackedScene" uid="uid://c1yuii2itd0lb" path="res://scenes/card_group.tscn" id="3_fq6gi"]
+
+[sub_resource type="ImageTexture" id="ImageTexture_5ii7v"]
 
 [node name="Table" type="Node2D"]
 script = ExtResource("1_p67n8")
 card_scene = ExtResource("2_djite")
+card_group_scene = ExtResource("3_fq6gi")
+
+[node name="TableSprite" type="Sprite2D" parent="."]
+rotation = -1.5708
+scale = Vector2(-648, 1152)
+texture = SubResource("ImageTexture_5ii7v")

@@ -3,6 +3,9 @@
 /android/
 ./texture/
 *.png
+*.jpg
+*.jpeg
 *.svg
 *.import
 *.DS_Store
+addons/godot-git-plugin/**

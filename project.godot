@@ -13,7 +13,12 @@ config_version=5
 config/name="CardGamer"
 run/main_scene="res://scenes/table.tscn"
 config/features=PackedStringArray("4.3", "GL Compatibility")
-config/icon="res://icon.svg"
+config/icon="res://texture/cards/6_of_clubs.png"
+
+[editor]
+
+version_control/plugin_name="GitPlugin"
+version_control/autoload_on_startup=true
 
 [rendering]
 
