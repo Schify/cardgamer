@@ -20,27 +20,42 @@ func _ready():
 	$TableSprite.texture = texture
 	
 	var suits = ["hearts", "spades", "diamonds", "clubs"]
-	for line in [0,1]:
+	var deck =card_group_scene.instantiate()
+	deck.x_offset = 0
+
+	deck.global_position = Vector2(300,400)
+	deck.face_up = false
+	
+	for line in [0,1,2,3]:
 		var suit = suits[line]
 		for i in range(num_cards):
 			var card = card_scene.instantiate()  # Create a new card
 			card.set_card(suit, i+2)  # Set card suit and rank (for testing)
-			card.global_position = Vector2(150 + i * card_spacing, 200+500*(0.2*line))  # Spread the cards out
-			add_child(card)  # Add the card to the scene
+			deck.move_card(card)
+	add_child(deck)
+	deck.shuffle_cards()
+	deck.set_scale_factor(0.2)
 	
-	for line in [0,1]:
-		var group =card_group_scene.instantiate()
-		
-		var suit = suits[line+2]
-		group.global_position = Vector2(150+card_spacing,  200+500*(0.2*(line+2)))
-		for i in range(num_cards):
-			group.add_card(suit, i+2)  # Set card suit and rank (for testing)
-		
-		add_child(group)
-		group.set_scale_factor(0.3)
-		for card in group.cards:
-			await get_tree().create_timer(0.05).timeout
-			card.move_to(card.global_position + Vector2(0,-10), 30, 0.2)
-			
-		await get_tree().create_timer(1.0).timeout
+	var hands = []
+	var num_hands = 7
+	for line in range(num_hands):
+		hands.append( card_group_scene.instantiate())
+		hands[-1].scale_factor = 0.15
+		hands[-1].x_offset = 120
+		hands[-1].curved = true
+		var angle = PI * 2 / num_hands * line
+		hands[-1].position = deck.global_position + 200*Vector2(-sin(angle), cos(angle))
+		hands[-1].rotation = (angle)
+		add_child(hands[-1])
+		hands[-1].layout_cards()
+	
+	var which_hand = 0
+	var which_card = 0
+	for card in deck.cards:
+		hands[which_hand].move_card(card)
+		print("(", which_hand, ", ", (which_card-which_hand)/num_hands, ")")
+		card.flip()
+		which_hand = (which_hand+1)%num_hands
+		which_card += 1
+		await get_tree().create_timer(0.05).timeout
 	print_tree_pretty()

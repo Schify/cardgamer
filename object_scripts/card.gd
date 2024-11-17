@@ -21,8 +21,8 @@ var will_flip: bool = false
 var drag_offset = Vector2.ZERO
 var diff = Vector2.ZERO
 var speed = 10
-var turn_speed = 0.5
-var scale_speed = 0.1
+var turn_speed = 3.5
+var scale_speed = 0.7
 var stillness_dist = 1
 # References to Sprite and CollisionShape
  
@@ -33,8 +33,8 @@ func _ready():
 	$CollisionShape2D.shape.extents = Vector2(500, 726)  # Adjust the size as needed
 	$Sprite2D.scale = Vector2(scale_factor,scale_factor)
 	update_collision_shape()
-	anchor_position = global_position
-	anchor_rotation = global_rotation_degrees
+	anchor_position = position
+	anchor_rotation = rotation_degrees
 	anchor_scale = scale_factor
 
 # Initialize the card with a suit and rank
@@ -82,6 +82,7 @@ func update_collision_shape():
 		var texture_size: Vector2 = $Sprite2D.texture.get_size()
 		# Set the shape size (considering the scale)
 		$CollisionShape2D.shape.extents = texture_size / 2 * scale_factor  # Divide by 2 because extents is half the size
+
 	else:
 		print("Error: Texture not loaded, cannot update collision shape.")
 
@@ -89,6 +90,7 @@ func set_scale_factor(new_scale_factor):
 	if scale_factor == new_scale_factor:
 		return
 	scale_factor = new_scale_factor
+	anchor_scale = new_scale_factor
 	$Sprite2D.scale = Vector2(scale_factor,scale_factor)
 	update_collision_shape()
 
@@ -99,7 +101,7 @@ func move_to(pos = null, rot = null, scf = null):
 		anchor_rotation = rot
 	if scf:
 		anchor_scale = scf 
-		
+
 func _input_event(viewport, event, shape_idx):
 	if event is InputEventMouseButton:
 		# When left mouse button is pressed, start dragging
@@ -134,7 +136,7 @@ func _input_event(viewport, event, shape_idx):
 			if event.button_index == MouseButton.MOUSE_BUTTON_LEFT:
 				dragging = true
 				move_up = true
-				drag_offset = global_position - event.position		
+				drag_offset =  (global_position) - event.global_position
 			
 			elif event.button_index == MouseButton.MOUSE_BUTTON_RIGHT and event.pressed:
 				will_flip = true
@@ -146,22 +148,23 @@ func _process(delta):
 		will_flip =false
 	if dragging:
 		if move_up:#this marks the start of the movement
-			get_parent().move_child($".",-1)
 			move_up = false
 			if is_anchored:
 				prev_anchor = [anchor_position, anchor_rotation]
-		anchor_position = get_global_mouse_position() + drag_offset
+			else:
+				get_parent().move_child($".",-1)
+		anchor_position = get_parent().to_local(get_global_mouse_position() + drag_offset)
 		
 	moving = false 
 	
-	diff = (abs(global_position-anchor_position))
-	if  abs(diff.x)+ abs(diff.y) > stillness_dist || (anchor_position != global_position && was_moving):
-		global_position = lerp(global_position, anchor_position, speed * delta)
+	diff = (abs(position-anchor_position))
+	if  abs(diff.x)+ abs(diff.y) > stillness_dist || (anchor_position != position && was_moving):
+		position = (lerp(position, anchor_position, speed * delta))
 		was_moving = true
 		moving = true
 	
-	if	global_rotation_degrees != anchor_rotation:
-		global_rotation_degrees = lerp(global_rotation_degrees, anchor_rotation, turn_speed * delta)
+	if	rotation_degrees != anchor_rotation:
+		rotation_degrees = lerp(rotation_degrees, anchor_rotation, turn_speed * delta)
 		was_moving = true
 		moving = true
 		
