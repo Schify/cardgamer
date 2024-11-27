@@ -42,7 +42,7 @@ func test_layout():
 	var num_hands = 7
 	for line in range(num_hands):
 		hands.append( card_group_scene.instantiate())
-		hands[-1].scale_factor = 0.15*2
+		hands[-1].scale_factor = 0.15
 		hands[-1].x_offset = 120
 		hands[-1].curved = true
 		var angle = PI * 2 / num_hands * line

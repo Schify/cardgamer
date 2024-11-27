@@ -4,20 +4,26 @@
 [ext_resource type="Texture2D" uid="uid://c0yyj45kn0eu3" path="res://icon.svg" id="2_ib8qs"]
 [ext_resource type="Shader" path="res://shaders/outline.gdshader" id="2_sixlh"]
 
-[sub_resource type="FastNoiseLite" id="FastNoiseLite_e013w"]
+[sub_resource type="FastNoiseLite" id="FastNoiseLite_w4chj"]
+frequency = 0.1276
+domain_warp_enabled = true
 
 [sub_resource type="NoiseTexture2D" id="NoiseTexture2D_gfqr2"]
-width = 64
-height = 64
-noise = SubResource("FastNoiseLite_e013w")
+width = 32
+height = 32
+seamless_blend_skirt = 0.005
+normalize = false
+noise = SubResource("FastNoiseLite_w4chj")
 
 [sub_resource type="ShaderMaterial" id="ShaderMaterial_bf7tf"]
+resource_local_to_scene = true
 shader = ExtResource("2_sixlh")
 shader_parameter/line_color = Color(0.258824, 1, 0.192157, 1)
-shader_parameter/line_thickness = 2.298
-shader_parameter/margin_size = 0.219
-shader_parameter/direction = Vector2(1, 0)
-shader_parameter/speed = 100.0
+shader_parameter/line_thickness = 1.0
+shader_parameter/margin_size = 0.106
+shader_parameter/direction = Vector2(0.5, -0.5)
+shader_parameter/speed = 0.05
+shader_parameter/noise_offset = 0.5
 shader_parameter/noise = SubResource("NoiseTexture2D_gfqr2")
 
 [sub_resource type="CanvasTexture" id="CanvasTexture_npcef"]
@@ -32,8 +38,8 @@ anchor_left = 0.5
 anchor_top = 0.5
 anchor_right = 0.5
 anchor_bottom = 0.5
-offset_right = 15.0
-offset_bottom = 18.0
+offset_right = 175.0
+offset_bottom = 226.0
 grow_horizontal = 2
 grow_vertical = 2
 texture = SubResource("CanvasTexture_npcef")

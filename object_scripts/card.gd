@@ -11,6 +11,7 @@ var anchor_rotation: float = 0.0
 var anchor_scale: float = 0.0
 var prev_anchor = [Vector2.ZERO, 0.0]
 var margin_size : float = 0.15
+var highlight_noise_offset : float = NAN
 var is_anchored = false
 
 # Internal variables for dragging
@@ -95,8 +96,17 @@ func update_highlight():
 	var margin_width = min(texture_size[0], texture_size[1]) * margin_size
 	$Highlight.set_size(Vector2(int(texture_size[0] + margin_width),
 					 				int(texture_size[1]  + margin_width)))
-	$Highlight.position =  - ($Highlight.get_rect().size / 2)
-	$Highlight.material.set_shader_parameter("margin_size",  margin_size)
+	var rect_size = $Highlight.get_rect().size
+	$Highlight.position =  - ( rect_size/ 2)
+	$Highlight.material.set_shader_parameter("margin_size", 
+					min(margin_width/rect_size.x,margin_width/rect_size.y)*scale_factor)
+	if is_nan(highlight_noise_offset):
+		#rng.seed=int(card_name())  # Initialize the seed
+		randomize()
+		highlight_noise_offset = randf()
+		print("Highligh offset:", highlight_noise_offset, "\t", randi())
+		$Highlight.material.set_shader_parameter("noise_offset",highlight_noise_offset)
+		$Highlight.material.set_shader_parameter("noise.seed",randi())
 	
 func set_scale_factor(new_scale_factor):
 	if scale_factor == new_scale_factor:
