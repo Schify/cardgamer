@@ -10,6 +10,7 @@ var anchor_position = Vector2.ZERO
 var anchor_rotation: float = 0.0
 var anchor_scale: float = 0.0
 var prev_anchor = [Vector2.ZERO, 0.0]
+var margin_size : float = 0.15
 var is_anchored = false
 
 # Internal variables for dragging
@@ -21,8 +22,8 @@ var will_flip: bool = false
 var drag_offset = Vector2.ZERO
 var diff = Vector2.ZERO
 var speed = 10
-var turn_speed = 3.5
-var scale_speed = 0.7
+var turn_speed = 1.5
+var scale_speed = 0.9
 var stillness_dist = 1
 # References to Sprite and CollisionShape
  
@@ -33,9 +34,11 @@ func _ready():
 	$CollisionShape2D.shape.extents = Vector2(500, 726)  # Adjust the size as needed
 	$Sprite2D.scale = Vector2(scale_factor,scale_factor)
 	update_collision_shape()
+	update_highlight()
 	anchor_position = position
 	anchor_rotation = rotation_degrees
 	anchor_scale = scale_factor
+	set_scale_factor(anchor_scale)
 
 # Initialize the card with a suit and rank
 func set_card(s: String, r: int):
@@ -59,17 +62,17 @@ func card_name():
 
 # Update the card's visual appearance
 func update_card_face():
-	var texture
+	var texture: Texture2D
 	if face_up:
 		var this_name = card_name()
 		# Load a texture for the card's front (based on suit and rank)
 		if rank>10 and rank < 14:
-			texture = ResourceLoader.load("res://texture/cards/" + this_name + "2.png") as Texture2D
+			texture = load("res://texture/cards/" + this_name + "2.png") as Texture2D
 		else:
-			texture = ResourceLoader.load("res://texture/cards/" + this_name + ".png") as Texture2D
+			texture = load("res://texture/cards/" + this_name + ".png") as Texture2D
 	else:
 		# Load the back of the card (card is face down)
-		texture = ResourceLoader.load("res://texture/cards/back.png") as Texture2D
+		texture = load("res://texture/cards/back.png") as Texture2D
 	$Sprite2D.set_texture(texture)
 # Called when the player interacts with the card (dragging, etc.)
 
@@ -82,16 +85,26 @@ func update_collision_shape():
 		var texture_size: Vector2 = $Sprite2D.texture.get_size()
 		# Set the shape size (considering the scale)
 		$CollisionShape2D.shape.extents = texture_size / 2 * scale_factor  # Divide by 2 because extents is half the size
-
+		#$Highlight.position = $Sprite2D.position - 0.5*texture_size*Vector2(margin_size*scale_factor, margin_size*scale_factor)
+		update_highlight()
 	else:
 		print("Error: Texture not loaded, cannot update collision shape.")
 
+func update_highlight():
+	var texture_size: Vector2 = $Sprite2D.texture.get_size()
+	var margin_width = min(texture_size[0], texture_size[1]) * margin_size
+	$Highlight.set_size(Vector2(int(texture_size[0] + margin_width),
+					 				int(texture_size[1]  + margin_width)))
+	$Highlight.position =  - ($Highlight.get_rect().size / 2)
+	$Highlight.material.set_shader_parameter("margin_size",  margin_size)
+	
 func set_scale_factor(new_scale_factor):
 	if scale_factor == new_scale_factor:
 		return
 	scale_factor = new_scale_factor
 	anchor_scale = new_scale_factor
 	$Sprite2D.scale = Vector2(scale_factor,scale_factor)
+	$Highlight.scale = Vector2(scale_factor,scale_factor)
 	update_collision_shape()
 
 func move_to(pos = null, rot = null, scf = null):
@@ -122,6 +135,7 @@ func _input_event(viewport, event, shape_idx):
 				
 			if add_card:
 				add_to_group("selected")
+				update_collision_shape()
 		else:
 			# Stop dragging when the left mouse button is released
 			remove_from_group("selected")
@@ -171,10 +185,12 @@ func _process(delta):
 	if scale_factor != anchor_scale: 
 		scale_factor = lerp(scale_factor, anchor_scale, scale_speed * delta)
 		$Sprite2D.scale = Vector2(scale_factor,scale_factor)
+		$Highlight.scale= Vector2(scale_factor,scale_factor)
+		update_highlight()
 		was_moving = true
 		moving = true
 		
 	if was_moving && !moving:
 		was_moving = false
-		update_collision_shape()
+		update_card_face()
 	

@@ -1,5 +1,13 @@
 # TODO
 
 ## New Features to Add
-- [ ] Card groups
-- [ ] Animate card movement
+- [ ] Menu
+- [ ] Card Game Manager
+	- [ ] Table, Game Variables
+	- [ ] actual game
+	- [ ] game state machine
+- [ ] Util
+	- [ ] card ordering
+	- [ ] drag and drop group
+- [ ] Multiplayer
++

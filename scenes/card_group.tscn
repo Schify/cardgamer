@@ -9,4 +9,5 @@ script = ExtResource("1_o0lht")
 card_scene = ExtResource("2_aueag")
 
 [node name="Center" type="Sprite2D" parent="."]
+visible = false
 texture = ExtResource("3_qo62q")

@@ -11,5 +11,8 @@ card_scene = ExtResource("2_djite")
 card_group_scene = ExtResource("3_fq6gi")
 
 [node name="TableSprite" type="Sprite2D" parent="."]
-rotation = -1.5708
+position = Vector2(1159.78, -8.88665)
+rotation = 1.5708
+scale = Vector2(0.83173, 1.04316)
 texture = ExtResource("4_g0a7d")
+centered = false

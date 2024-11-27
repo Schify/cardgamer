@@ -81,7 +81,6 @@ func remove_card(card):
 	if cards.has(card):
 		cards.erase(card)
 		card.queue_free()  # Remove card from scene
-		card.is
 		layout_cards()  # Update layout
 
 # Flip all cards in the group

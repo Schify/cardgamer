@@ -14,16 +14,18 @@ var card_spacing: float = 70.0
 # Called when the scene is ready
 func _ready():
 	#load background textute
-	var image = Image.load_from_file("res://texture/table/playing_cards_template___wooden_back_by_toomanypenguins_d9r55w3-414w-2x.jpg")
-	var texture = ImageTexture.create_from_image(image)
-	texture.set_size_override(Vector2($TableSprite.scale.x,$TableSprite.scale.y))
-	$TableSprite.texture = texture
+	#var image = Image.load_from_file("res://texture/table/playing_cards_template___wooden_back_by_toomanypenguins_d9r55w3-414w-2x.jpg")
+	#var texture = ImageTexture.create_from_image(image)
+	#texture.set_size_override(Vector2($TableSprite.scale.x,$TableSprite.scale.y))
+	#$TableSprite.texture = texture
+	test_layout()
 	
+func test_layout():	
 	var suits = ["hearts", "spades", "diamonds", "clubs"]
 	var deck =card_group_scene.instantiate()
 	deck.x_offset = 0
 
-	deck.global_position = Vector2(300,400)
+	deck.global_position = get_viewport_rect().size / 2
 	deck.face_up = false
 	
 	for line in [0,1,2,3]:
@@ -40,11 +42,11 @@ func _ready():
 	var num_hands = 7
 	for line in range(num_hands):
 		hands.append( card_group_scene.instantiate())
-		hands[-1].scale_factor = 0.15
+		hands[-1].scale_factor = 0.15*2
 		hands[-1].x_offset = 120
 		hands[-1].curved = true
 		var angle = PI * 2 / num_hands * line
-		hands[-1].position = deck.global_position + 200*Vector2(-sin(angle), cos(angle))
+		hands[-1].position = deck.global_position + Vector2(-400*sin(angle), 200*cos(angle))
 		hands[-1].rotation = (angle)
 		add_child(hands[-1])
 		hands[-1].layout_cards()
@@ -53,9 +55,8 @@ func _ready():
 	var which_card = 0
 	for card in deck.cards:
 		hands[which_hand].move_card(card)
-		print("(", which_hand, ", ", (which_card-which_hand)/num_hands, ")")
+		#print("(", which_hand, ", ", (which_card-which_hand)/num_hands, ")")
 		card.flip()
 		which_hand = (which_hand+1)%num_hands
 		which_card += 1
 		await get_tree().create_timer(0.05).timeout
-	print_tree_pretty()
