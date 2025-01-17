@@ -1,6 +1,6 @@
 extends Node2D
 
-
+class_name CardGroup
 # A reference to the Card scene
 @export var card_scene: PackedScene
 
@@ -11,6 +11,8 @@ var curved: bool = false
 var curve_rad_ratio = 1.0
 var x_offset = 50
 var face_up = true
+
+var accept_drops = true
 # Function to add a card to the group
 
 func _ready():

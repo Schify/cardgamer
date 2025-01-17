@@ -11,7 +11,7 @@ config_version=5
 [application]
 
 config/name="CardGamer"
-run/main_scene="res://scenes/table.tscn"
+run/main_scene="res://scenes/game_manager.tscn"
 config/features=PackedStringArray("4.3", "GL Compatibility")
 config/icon="res://texture/cards/6_of_clubs.png"
 

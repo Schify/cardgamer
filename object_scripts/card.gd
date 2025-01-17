@@ -1,5 +1,5 @@
 extends Area2D
-
+class_name Card
 # Card properties
 var suit: String
 var rank: int
@@ -23,7 +23,7 @@ var will_flip: bool = false
 var drag_offset = Vector2.ZERO
 var diff = Vector2.ZERO
 var speed = 10
-var turn_speed = 1.5
+var turn_speed = 1.0
 var scale_speed = 0.9
 var stillness_dist = 1
 # References to Sprite and CollisionShape
@@ -117,6 +117,22 @@ func set_scale_factor(new_scale_factor):
 	$Highlight.scale = Vector2(scale_factor,scale_factor)
 	update_collision_shape()
 
+func try_drop():
+	var overlaping = get_overlapping_areas()
+	for c in overlaping:
+		print(c.name)
+		var p = c.get_parent()
+		print(p.name)
+		if(p is CardGroup):
+			print(p)
+			print("Goup found")
+			if p.accept_drops:
+				p.move_card($".")
+				return
+	get_parent().print_tree_pretty()
+	return
+
+
 func move_to(pos = null, rot = null, scf = null):
 	if pos:
 		anchor_position = pos
@@ -153,7 +169,8 @@ func _input_event(viewport, event, shape_idx):
 			if dragging && is_anchored:
 				anchor_position = prev_anchor[0]
 				anchor_rotation = prev_anchor[1]
-				
+			if (dragging):
+				try_drop()
 			dragging = false
 			
 		if add_card :

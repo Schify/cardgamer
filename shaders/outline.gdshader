@@ -18,7 +18,7 @@ void fragment() {
 	}
 	float max_dist = max(dist_vec.x, dist_vec.y);
 	float min_dist = min(dist_vec.x, dist_vec.y);
-	
+
 	vec4 color = line_color;
 	vec2 noise_pos = (UV+200.0*noise_offset)/20.0  - ( direction *(speed) * (1.0+noise_offset/2.0) * TIME);
 	noise_pos.x = mod(noise_pos.x, 1.0);

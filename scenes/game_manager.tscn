@@ -1,0 +1,9 @@
+[gd_scene load_steps=2 format=3 uid="uid://beyen8o87sssn"]
+
+[ext_resource type="PackedScene" uid="uid://b6qm5fy4tkdjp" path="res://scenes/table.tscn" id="1_x8i8k"]
+
+[node name="GameManager" type="Node2D"]
+
+[node name="GameState" type="Node" parent="."]
+
+[node name="Table" parent="." instance=ExtResource("1_x8i8k")]

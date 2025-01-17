@@ -2,7 +2,6 @@ extends Node2D
 
 # Number of cards to spawn
 var num_cards: int = 13
-
 # Card spacing
 var card_spacing: float = 70.0
 
@@ -37,7 +36,7 @@ func test_layout():
 	add_child(deck)
 	deck.shuffle_cards()
 	deck.set_scale_factor(0.2)
-	
+	await get_tree().create_timer(5.0).timeout
 	var hands = []
 	var num_hands = 7
 	for line in range(num_hands):
