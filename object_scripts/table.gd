@@ -22,6 +22,7 @@ func _ready():
 func test_layout():	
 	var suits = ["hearts", "spades", "diamonds", "clubs"]
 	var deck =card_group_scene.instantiate()
+	deck.name = "deck"  # deterministic names: must match on all peers
 	deck.x_offset = 0
 
 	deck.global_position = get_viewport_rect().size / 2
@@ -34,28 +35,33 @@ func test_layout():
 			card.set_card(suit, i+2)  # Set card suit and rank (for testing)
 			deck.move_card(card)
 	add_child(deck)
-	deck.shuffle_cards()
 	deck.set_scale_factor(0.2)
-	await get_tree().create_timer(5.0).timeout
+	# hands are created on every peer BEFORE any waiting, so snapshots can reach them
 	var hands = []
 	var num_hands = 7
 	for line in range(num_hands):
 		hands.append( card_group_scene.instantiate())
+		hands[-1].name = "hand_%d" % line
 		hands[-1].scale_factor = 0.15
 		hands[-1].x_offset = 120
 		hands[-1].curved = true
+		hands[-1].face_up = true
 		var angle = PI * 2 / num_hands * line
 		hands[-1].position = deck.global_position + Vector2(-400*sin(angle), 200*cos(angle))
 		hands[-1].rotation = (angle)
 		add_child(hands[-1])
 		hands[-1].layout_cards()
-	
+
+	Net.table_ready()    # clients ask the host for the current state
+	Net.shuffle(deck)    # host only; replaces deck.shuffle_cards()
+	if !Net.is_host():
+		return           # clients just follow the host's actions
+	await get_tree().create_timer(5.0).timeout
+
 	var which_hand = 0
 	var which_card = 0
-	for card in deck.cards:
-		hands[which_hand].move_card(card)
-		#print("(", which_hand, ", ", (which_card-which_hand)/num_hands, ")")
-		card.flip()
+	for card in deck.cards.duplicate():  # duplicate: move_card now mutates deck.cards
+		Net.act("move", [card.id, "hand_%d" % which_hand])
 		which_hand = (which_hand+1)%num_hands
 		which_card += 1
 		await get_tree().create_timer(0.05).timeout

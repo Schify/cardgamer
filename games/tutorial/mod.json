@@ -1,0 +1,12 @@
+{
+  "id": "tutorial",
+  "name": "High Card (tutorial)",
+  "players": [2, 3, 4, 5, 6],
+  "default_players": 3,
+  "options": [
+    { "id": "target", "label": "First to", "values": [3, 5], "default": 3 }
+  ],
+  "entry": "game.lua",
+  "files": ["game.lua"],
+  "description": "The smallest complete game: everybody draws a card at once, the highest card scores. Read it alongside games/GETTING_STARTED.md."
+}

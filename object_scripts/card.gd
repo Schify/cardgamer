@@ -13,6 +13,16 @@ var prev_anchor = [Vector2.ZERO, 0.0]
 var margin_size : float = 0.15
 var highlight_noise_offset : float = NAN
 var is_anchored = false
+var id := -1            # network id, set in set_card()
+var remote_until := 0   # ms timestamp: another player is holding this card
+var use_assets := false   # engine mode: faces come from AssetStore packs (set + key), not from suit/rank files
+var asset_set := "std"
+var asset_key := ""
+var back_ref := ""       # "set:key" of the card back to draw while face down ("" = the set's default)
+var back_set := "std"
+var label_text := ""     # text drawn on the placeholder when a face image is missing
+var hint := 0           # engine mode: 1 = playable (glows), -1 = not playable (dimmed), 0 = no hint
+var press_pos := Vector2.ZERO  # where the left button went down (click vs drag)
 
 # Internal variables for dragging
 var dragging: bool = false
@@ -45,6 +55,8 @@ func _ready():
 func set_card(s: String, r: int):
 	suit = s
 	rank = r
+	id = Net.card_id(s, r)
+	Net.cards[id] = self
 	update_card_face()
 
 # Flip the card
@@ -63,6 +75,9 @@ func card_name():
 
 # Update the card's visual appearance
 func update_card_face():
+	if use_assets:
+		_update_face_from_assets()
+		return
 	var texture: Texture2D
 	if face_up:
 		var this_name = card_name()
@@ -76,6 +91,48 @@ func update_card_face():
 		texture = load("res://texture/cards/back.png") as Texture2D
 	$Sprite2D.set_texture(texture)
 # Called when the player interacts with the card (dragging, etc.)
+
+# Engine mode: the face (or back) comes from the installed asset packs; a missing image shows a
+# coloured placeholder with the card's id, so the game stays playable without the artwork.
+func _update_face_from_assets() -> void:
+	var tex: Texture2D = null
+	var text := ""
+	if face_up:
+		tex = AssetStore.face(asset_set, asset_key)
+		if tex == null:
+			tex = AssetStore.placeholder(asset_set)
+			text = label_text if label_text != "" else asset_key
+	else:
+		tex = AssetStore.back(back_ref, back_set)
+		if tex == null:
+			tex = load("res://texture/cards/back.png") as Texture2D
+	var changed_size: bool = $Sprite2D.texture == null or tex == null or $Sprite2D.texture.get_size() != tex.get_size()
+	$Sprite2D.set_texture(tex)
+	_set_face_label(text, tex)
+	if changed_size and is_inside_tree() and $CollisionShape2D.shape != null:
+		update_collision_shape()
+
+func _set_face_label(text: String, tex: Texture2D) -> void:
+	var l: Label = $Sprite2D.get_node_or_null("FaceLabel")
+	if text == "":
+		if l != null:
+			l.visible = false
+		return
+	if l == null:
+		l = Label.new()
+		l.name = "FaceLabel"
+		l.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+		l.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+		l.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+		l.add_theme_color_override("font_color", Color(0.1, 0.1, 0.15))
+		l.add_theme_font_size_override("font_size", 64)     # texture pixels: the sprite is scaled down
+		l.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		$Sprite2D.add_child(l)
+	var sz := tex.get_size()
+	l.size = sz * 0.8
+	l.position = -l.size / 2.0
+	l.text = text
+	l.visible = true
 
 # Update the collision shape to match the sprite size
 func update_collision_shape():
@@ -108,6 +165,11 @@ func update_highlight():
 		$Highlight.material.set_shader_parameter("noise_offset",highlight_noise_offset)
 		$Highlight.material.set_shader_parameter("noise.seed",randi())
 	
+func set_hint(h: int) -> void:
+	hint = h
+	$Highlight.visible = h > 0
+	$Sprite2D.modulate = Color(0.62, 0.62, 0.66) if h < 0 else Color.WHITE
+
 func set_scale_factor(new_scale_factor):
 	if scale_factor == new_scale_factor:
 		return
@@ -118,19 +180,22 @@ func set_scale_factor(new_scale_factor):
 	update_collision_shape()
 
 func try_drop():
-	var overlaping = get_overlapping_areas()
-	for c in overlaping:
-		print(c.name)
-		var p = c.get_parent()
-		print(p.name)
-		if(p is CardGroup):
-			print(p)
-			print("Goup found")
-			if p.accept_drops:
-				p.move_card($".")
-				return
-	get_parent().print_tree_pretty()
-	return
+	if GameEngine.active and GameEngine.view:
+		GameEngine.view.card_dropped(self)  # Lua game: the host decides what a drop means
+		return
+	for a in get_overlapping_areas():
+		var p = a.get_parent()
+		if p is CardGroup and p.accept_drops:
+			Net.act("move", [id, str(p.name)])
+			return
+	Net.act("release", [id, !is_anchored, get_parent().to_global(anchor_position)])
+
+# What remote peers see while someone else drags this card
+func remote_drag(gpos):
+	remote_until = Time.get_ticks_msec() + 400
+	if get_parent().get_child(-1) != self:
+		get_parent().move_child(self, -1)
+	anchor_position = get_parent().to_local(gpos)
 
 
 func move_to(pos = null, rot = null, scf = null):
@@ -142,6 +207,10 @@ func move_to(pos = null, rot = null, scf = null):
 		anchor_scale = scf 
 
 func _input_event(viewport, event, shape_idx):
+	if Time.get_ticks_msec() < remote_until:
+		return  # another player is holding this card
+	if !drag_enabled:
+		return  # not interactive for this player (set by TableView)
 	if event is InputEventMouseButton:
 		# When left mouse button is pressed, start dragging
 		var add_card = false
@@ -166,18 +235,23 @@ func _input_event(viewport, event, shape_idx):
 			# Stop dragging when the left mouse button is released
 			remove_from_group("selected")
 			
-			if dragging && is_anchored:
+			var clicked: bool = dragging and press_pos.distance_to(event.global_position) < 8.0
+			if dragging && is_anchored && !move_up:
 				anchor_position = prev_anchor[0]
 				anchor_rotation = prev_anchor[1]
-			if (dragging):
+			if clicked and GameEngine.active and GameEngine.view:
+				GameEngine.view.card_clicked(self)
+			elif dragging:
 				try_drop()
 			dragging = false
+			move_up = false
 			
 		if add_card :
 			if event.button_index == MouseButton.MOUSE_BUTTON_LEFT:
 				dragging = true
 				move_up = true
 				drag_offset =  (global_position) - event.global_position
+				press_pos = event.global_position
 			
 			elif event.button_index == MouseButton.MOUSE_BUTTON_RIGHT and event.pressed:
 				will_flip = true
@@ -185,8 +259,9 @@ func _input_event(viewport, event, shape_idx):
 # Update the card's position while being dragged
 func _process(delta):
 	if will_flip:
-		flip()
-		will_flip =false
+		if !GameEngine.active:  # in Lua games flipping is a game rule, not a gesture
+			Net.act("flip", [id, !face_up])
+		will_flip = false
 	if dragging:
 		if move_up:#this marks the start of the movement
 			move_up = false
@@ -195,7 +270,8 @@ func _process(delta):
 			else:
 				get_parent().move_child($".",-1)
 		anchor_position = get_parent().to_local(get_global_mouse_position() + drag_offset)
-		
+		Net.send_drag(id, get_global_mouse_position() + drag_offset)
+
 	moving = false 
 	
 	diff = (abs(position-anchor_position))

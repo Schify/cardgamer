@@ -7,6 +7,7 @@
   - [ ] Table, Game Variables
   - [ ] actual game
   - [ ] game state machine
+  - [ ] fix rotation 360->180
 - [ ] Util
   - [ ] card ordering
   - [ ] drag and drop group

@@ -1,6 +1,6 @@
 [gd_scene load_steps=4 format=3 uid="uid://c1yuii2itd0lb"]
 
-[ext_resource type="Script" path="res://object_scripts/card_group.gd" id="1_o0lht"]
+[ext_resource type="Script" uid="uid://bkotdbjrh8jsk" path="res://object_scripts/card_group.gd" id="1_o0lht"]
 [ext_resource type="PackedScene" uid="uid://ba5oq436bpw4x" path="res://scenes/card.tscn" id="2_aueag"]
 [ext_resource type="Texture2D" uid="uid://c0yyj45kn0eu3" path="res://icon.svg" id="3_qo62q"]
 
@@ -9,5 +9,4 @@ script = ExtResource("1_o0lht")
 card_scene = ExtResource("2_aueag")
 
 [node name="Center" type="Sprite2D" parent="."]
-visible = false
 texture = ExtResource("3_qo62q")

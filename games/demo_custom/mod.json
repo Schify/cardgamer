@@ -1,0 +1,10 @@
+{
+  "id": "demo_custom",
+  "name": "Creature Duel (custom cards demo)",
+  "min_players": 2,
+  "max_players": 4,
+  "entry": "game.lua",
+  "files": ["game.lua"],
+  "packs": ["demo-creatures"],
+  "description": "A tiny demo of custom cards, tokens, a board and sounds: highest creature wins a gem."
+}

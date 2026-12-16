@@ -1,0 +1,15 @@
+{
+  "id": "std",
+  "version": 1,
+  "name": "Classic",
+  "license": "the artwork shipped with CardGamer",
+  "root": "res://texture/cards",
+  "sets": {
+    "std": {
+      "pattern": "{rankname}_of_{suit}{suffix}.png",
+      "rank_names": { "11": "jack", "12": "queen", "13": "king", "14": "ace" },
+      "suffix": { "11": "2", "12": "2", "13": "2" },
+      "back": "back.png"
+    }
+  }
+}

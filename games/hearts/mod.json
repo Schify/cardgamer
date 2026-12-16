@@ -1,0 +1,31 @@
+{
+  "id": "hearts",
+  "name": "Hearts",
+  "players": [
+    3,
+    4,
+    5
+  ],
+  "player_notes": {
+    "3": "The 2 of diamonds is removed. Rounds: pass left, right, hold.",
+    "4": "The classic game. Rounds: pass left, right, across, hold.",
+    "5": "The 2 of diamonds and the 2 of clubs are removed; the lowest club leads. Rounds: pass left, right, hold."
+  },
+  "options": [
+    {
+      "id": "target",
+      "label": "Play to",
+      "values": [
+        50,
+        100
+      ],
+      "default": 100
+    }
+  ],
+  "entry": "game.lua",
+  "files": [
+    "game.lua"
+  ],
+  "description": "Win by taking the fewest points. Avoid hearts and the queen of spades; pass three cards each round.",
+  "default_players": 4
+}

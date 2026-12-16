@@ -9,3 +9,4 @@
 *.import
 *.DS_Store
 addons/godot-git-plugin/**
+addons/lua-gdextension/build/**

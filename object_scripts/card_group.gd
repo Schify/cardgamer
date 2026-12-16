@@ -10,13 +10,17 @@ var scale_factor: float = 1.0
 var curved: bool = false
 var curve_rad_ratio = 1.0
 var x_offset = 50
-var face_up = true
+var face_up = false
 
 var accept_drops = true
+var follow_face := true    # false: the owner of this group sets card.face_up itself (TableView)
+var layout_fn := Callable() # optional custom layout (e.g. cards placed around the table)
 # Function to add a card to the group
 
 func _ready():
 	$Center.scale = Vector2(0.3,0.3)
+	if !GameEngine.active:
+		Net.groups[str(name)] = self
 
 func add_card(suit, rank, layout=true):
 	# Instance a new card
@@ -25,7 +29,8 @@ func add_card(suit, rank, layout=true):
 
 	# Set card properties
 	card.set_card(suit, rank)
-	card.face_up = face_up
+	if follow_face:
+		card.face_up = face_up
 	card.scale_factor = scale_factor
 	card.is_anchored = true
 	card.update_card_face()
@@ -38,16 +43,24 @@ func add_card(suit, rank, layout=true):
 		layout_cards()
 	
 func move_card(card):
-	cards.append(card)
-	card.face_up = face_up
+	var old = card.get_parent()
+	var glob_pos = card.global_position
+	var glob_rot = card.global_rotation
+	if old:
+		old.remove_child(card)
+		if old is CardGroup and old != self:
+			old.cards.erase(card)  # previously left stale in the old group
+			old.layout_cards()
+	if !cards.has(card):
+		cards.append(card)
+	add_child(card)
+	if follow_face:
+		card.face_up = face_up
 	card.anchor_scale = scale_factor
 	card.is_anchored = true
-	card.update_card_face()
-	var glob_pos = card.global_position
-	if card.get_parent():
-		card.get_parent().remove_child(card)
-	$".".add_child(card)
 	card.global_position=glob_pos
+	card.global_rotation=glob_rot
+	card.update_card_face()
 	layout_cards()
 	
 func set_scale_factor(new_scale_factor):
@@ -63,6 +76,9 @@ func shuffle_cards():
 	
 	layout_cards()
 func layout_cards():
+	if layout_fn.is_valid():
+		layout_fn.call()
+		return
 	# Example: Layout cards in a line with slight offset
 	var group_center = Vector2(cards.size()/2 * x_offset * scale_factor,0.0)
 	var new_anchor = Vector2.ZERO

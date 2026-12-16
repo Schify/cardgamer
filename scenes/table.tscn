@@ -1,6 +1,6 @@
 [gd_scene load_steps=5 format=3 uid="uid://b6qm5fy4tkdjp"]
 
-[ext_resource type="Script" path="res://object_scripts/table.gd" id="1_p67n8"]
+[ext_resource type="Script" uid="uid://16fn77fig7md" path="res://object_scripts/table.gd" id="1_p67n8"]
 [ext_resource type="PackedScene" uid="uid://ba5oq436bpw4x" path="res://scenes/card.tscn" id="2_djite"]
 [ext_resource type="PackedScene" uid="uid://c1yuii2itd0lb" path="res://scenes/card_group.tscn" id="3_fq6gi"]
 [ext_resource type="Texture2D" uid="uid://2tphqrilhdep" path="res://texture/table/playing_cards_template___wooden_back_by_toomanypenguins_d9r55w3-414w-2x.jpg" id="4_g0a7d"]
