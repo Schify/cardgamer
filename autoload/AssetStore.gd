@@ -564,6 +564,7 @@ func _finish(img: Image, target_h: int) -> Texture2D:
 	if img.get_height() != target_h and target_h > 0:
 		var w := maxi(1, int(round(float(img.get_width()) * float(target_h) / float(img.get_height()))))
 		img.resize(w, target_h, Image.INTERPOLATE_LANCZOS)
+		img.generate_mipmaps()
 	return ImageTexture.create_from_image(img)
 
 # Plain coloured card used while an image is missing; the card draws its id as text on top.
@@ -581,6 +582,7 @@ func placeholder(set_name: String, portrait := true) -> Texture2D:
 		img.fill_rect(Rect2i(i, h - 1 - i, w - 2 * i, 1), Color(0.15, 0.15, 0.2))
 		img.fill_rect(Rect2i(i, i, 1, h - 2 * i), Color(0.15, 0.15, 0.2))
 		img.fill_rect(Rect2i(w - 1 - i, i, 1, h - 2 * i), Color(0.15, 0.15, 0.2))
+	img.generate_mipmaps()
 	var t := ImageTexture.create_from_image(img)
 	_tex[ck] = t
 	return t
