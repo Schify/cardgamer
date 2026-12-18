@@ -49,5 +49,125 @@ func _ready() -> void:
 	# a room sent by the host: only the host (peer 1) is believed
 	GameEngine.room = RoomState.sanitize({"rows": [{"id": 3, "seat": 2, "name": "B", "ping": 25.0}]})
 	_check(GameEngine.roster()[1].ping == 25.0, "engine: roster picks the ping up from the room state by seat")
+	# pasted connection codes (untrusted text)
+	var blob: String = RTCManager._encode_blob("offer", "v=0 sdp", [{"media": "0", "index": 0, "name": "candidate:1 1 udp 1 1.2.3.4 5 typ host"}])
+	var d = RTCManager._decode_blob("  " + blob + "\n")
+	_check(d != null and d.sdp == "v=0 sdp" and d.candidates.size() == 1 and d.candidates[0].index == 0, "code: a code survives a round trip (and pasted whitespace)")
+	_check(RTCManager._decode_blob("") == null and RTCManager._decode_blob("hello") == null and RTCManager._decode_blob("x".repeat(50000)) == null, "code: empty, text and oversized input are refused")
+	_check(RTCManager._decode_blob(Marshalls.utf8_to_base64("[1,2,3]")) == null and RTCManager._decode_blob(Marshalls.utf8_to_base64("{\"sdp\": 5}")) == null, "code: valid base64 that is not a code is refused")
+	var cmany := []
+	for i in 100:
+		cmany.append({"media": "0", "index": 1, "name": "n"})
+	cmany.append("junk")
+	var big = RTCManager._decode_blob(Marshalls.utf8_to_base64(JSON.stringify({"sdp": "x", "candidates": cmany, "type": "offer", "evil": 1})))
+	_check(big != null and big.candidates.size() == RTCManager.MAX_CANDIDATES and not big.has("evil"), "code: candidates are capped and unknown fields dropped")
+	RTCManager.self_id = 777
+	RTCManager.is_host = false
+	var ob = RTCManager._decode_blob(RTCManager._encode_blob("offer", "v=0", []))
+	_check(ob != null and ob.id == 777, "code: a player's offer carries the id they use, so the host registers the same number")
+	RTCManager.is_host = true
+	_check(RTCManager._decode_blob(RTCManager._encode_blob("answer", "v=0", [])).id == 0, "code: the host's reply carries none")
+	var evil_id = RTCManager._decode_blob(Marshalls.utf8_to_base64(JSON.stringify({"sdp": "x", "id": 1e18})))
+	_check(evil_id != null and evil_id.id == 2147483646, "code: an absurd id is clamped")
+	RTCManager.is_host = false
+	RTCManager.self_id = 0
+	# a code pasted with line breaks / spaces inside (chat apps wrap long text) still works
+	var wrapped := ""
+	for i in blob.length():
+		wrapped += blob[i]
+		if i % 60 == 59:
+			wrapped += "\n" if (i / 60) % 2 == 0 else "  "
+	var dw = RTCManager._decode_blob(wrapped)
+	_check(dw != null and dw.sdp == "v=0 sdp", "code: line breaks and spaces inside a pasted code are ignored")
+	# manual steps say what is wrong instead of failing silently
+	RTCManager.reset()
+	_check(RTCManager.manual_accept_answer("garbage") != "" and RTCManager.manual_accept_answer("garbage").contains("not a code"), "manual: junk instead of the host's reply is explained (and how much text was read)")
+	var offer_blob: String = RTCManager._encode_blob("offer", "v=0", [])
+	_check(RTCManager.manual_accept_answer(offer_blob).contains("player's code"), "manual: a player's code pasted as the reply is recognised")
+	var ans_blob: String = RTCManager._encode_blob("answer", "v=0", [])
+	_check(RTCManager.manual_accept_answer(ans_blob).contains("Make your code first"), "manual: a reply with no code made before is explained")
+	_check(RTCManager.manual_accept_join_offer(offer_blob) == -1 and RTCManager.last_error != "", "manual: accepting a player's code when not hosting is refused with a reason")
+	_check(typeof(RTCManager.webrtc_available()) == TYPE_BOOL, "webrtc_available() answers without crashing")
+	_check(Session.check_turn_url("") == "" and Session.check_turn_url("turn:example.com:3478") == "" and Session.check_turn_url("turns:example.com:5349") == "", "relay address: turn: and turns: are accepted")
+	_check(Session.check_turn_url("http://evil") != "" and Session.check_turn_url("turn:a b") != "" and Session.check_turn_url("x".repeat(300)) != "", "relay address: anything else is refused")
+	var old := [Session.turn_url, Session.turn_user, Session.turn_pass]
+	_check(Session.set_turn("turn:relay.example:3478", "u", "p") == "" and RTCManager.ice_servers.size() == 2 and RTCManager.ice_servers[1].username == "u", "relay: a configured server is added next to STUN")
+	_check(Session.set_turn("nonsense", "u", "p") != "" and Session.turn_url == "turn:relay.example:3478", "relay: a bad address changes nothing")
+	Session.set_turn("", "", "")
+	_check(RTCManager.ice_servers.size() == 1, "relay: cleared again, only STUN is left")
+	Session.set_turn(old[0], old[1], old[2])
+	# the copy/paste code format
+	var JC = preload("res://scenes/join_code.gd")
+	var rng := RandomNumberGenerator.new()
+	rng.seed = 5
+	var all_ok := true
+	for n in [0, 1, 2, 3, 4, 5, 6, 7, 31, 200]:
+		var bytes := PackedByteArray()
+		for i in n:
+			bytes.append(rng.randi() & 255)
+		all_ok = all_ok and JC.b32_decode(JC.b32_encode(bytes)) == bytes
+	_check(all_ok, "code format: base32 round-trips bytes of every length")
+	var sdp := "v=0\r\no=- 4611731400430051336 2 IN IP4 127.0.0.1\r\n".repeat(30)
+	var payload := JSON.stringify({"type": "offer", "sdp": sdp, "candidates": [{"media": "0", "index": 0, "name": "candidate:1 1 udp 2113937151 192.168.1.20 54321 typ host"}]})
+	var code: String = JC.encode(payload)
+	_check(code.begins_with("CG1") and code.length() < payload.length() * 0.5, "code format: compressed (%d characters for %d bytes of text)" % [code.length(), payload.length()])
+	var only := true
+	for ch in code:
+		only = only and (JC.ALPHABET.contains(ch) or ch == "1" or ch == "C" or ch == "G")
+	_check(only, "code format: letters and digits only, nothing a chat app can rewrite")
+	_check(JC.decode(code).ok and JC.decode(code).text == payload, "code format: round trip")
+	_check(JC.decode(code.to_lower()).ok and JC.decode(" " + code.substr(0, 40) + "\n- " + code.substr(40) + "  \r\n").ok, "code format: lower case, spaces, line breaks and dashes are ignored")
+	_check(JC.decode(code.substr(0, code.length() - 5)).error == "cut off or altered", "code format: a code cut off at the end is recognised")
+	_check(JC.decode(code.substr(0, code.length() / 2)).ok == false, "code format: half a code is refused")
+	var flipped := code.substr(0, 50) + ("A" if code[50] != "A" else "B") + code.substr(51)
+	_check(JC.decode(flipped).error == "cut off or altered", "code format: one changed character is detected")
+	_check(JC.decode(code.substr(0, 20) + "!" + code.substr(21)).error == "altered", "code format: a foreign character is reported as such")
+	_check(JC.decode("hello").error == "not a code" and JC.decode("").error == "empty" and JC.decode("x".repeat(50000)).ok == false, "code format: junk, empty and oversized input")
+	var bomb := PackedByteArray()
+	bomb.resize(5000000)
+	var bomb_code: String = JC.PREFIX + JC.b32_encode(bomb.compress(FileAccess.COMPRESSION_DEFLATE) + JC._check(bomb.compress(FileAccess.COMPRESSION_DEFLATE)))
+	_check(JC.decode(bomb_code).ok == false, "code format: a decompression bomb is refused (limit %d bytes)" % JC.MAX_JSON_BYTES)
+	# old-style codes (plain base64) still work, also when a "+" turned into a space and the "=" was lost
+	var old_style: String = Marshalls.utf8_to_base64(JSON.stringify({"type": "offer", "sdp": "v=0 old??>>", "candidates": []}))
+	_check(RTCManager._decode_blob(old_style) != null, "old code: plain base64 is still accepted")
+	_check(RTCManager._decode_blob(old_style.replace("+", " ")) != null and RTCManager._decode_blob(old_style.replace("\n", "")) != null, "old code: a '+' that became a space is repaired")
+	_check(RTCManager._decode_blob(code.substr(0, 30)) == null and RTCManager.decode_error.contains("incomplete"), "decode error: a cut-off code says so, with the number of characters")
+	# a real reply (reported by a player): it must decode, and the cut-off version must say what it saw
+	var real := "CG1PCOKLE25N7NSAFEG74FPFZIUXMODABQ7ZELY3E2OSW5KUU63KXJ3UC3C4OKC24J4OC7VN5N7B7NHIVPOUZC5R6DQHYPPBK6DKPJORPVVVUPI2T7Q3NJWF66WHQSEQJ6J3K2FMJ4Y2BSJF5D2NWBPSNYXBMBOI4TWIYMEAQMZUBFBFJRJIOK3GESNZYMLFBQCFYCCW4FB3IOLWRKD2GKIFCASSQROHY2ANY3H4TE6E773ZJ643EZVOHCI25FI2AFCIEGYMYRY2376HYI5T6LVFSRSHBFJMQNBGLEFJPQHTHWZEBIXAQUM3CR4BPJR4XF6ZNS3EJBALHDGRYGCD3OHZF2LDF76DAW2SMVXNOCFDCX5Y4SPF3IC2GAKVFSHZAMUHTRRSQEYNEQCXSC7ZDPHLKYH4J2NWOQSKUFIHODB4NDEFE7H56J4JN2DEDPVL5G2LX3ZXSUNBXQZYAYPLVGSTIPE7CKBZHYFPGMHYKMGTDTKWND6YYVCIRCDK5F3POI5OB5HSOR3TG77TVW6W2UTO265R63MDK2P47SMG26AGYTN2DFD3X2B5A6NZDUGZ43TMVPKHHPNS7DA3TXWEP5BXHJSKEIDTRN2Y26MN6I4R4KJMAUZYK4UI7UEOCEMBEOXPAMJ4ASB4FKCBVCYFCOFCLCCFCHQSU4O4IEGSWEW2HHSDBXKHHFBURI5G5PFO6QYK23ND4K4USGOEHWMFZHM4D6O5OFTG4TPCZAZSNDIV6NRXXPXMYKWXGTKVPHFNWHNP7NRNN5GG566WTDTW5OTLY4QI3UVCUH2S2WB7UVV6FPC6TPK5XXXA4YKAZ474VR6AZKXKM62HPZS5XLN472BEHJ37H264G7OLO6JL5SL67R3H6DY2FGU6L5PZSR6TPXGHTTIIDQKVUIDWSHX73PLRZHZB7DRO5FYQ3CMFIQ"
+	var rd = RTCManager._decode_blob(real)
+	_check(rd != null and rd.type == "answer" and rd.candidates.size() == 8 and rd.sdp.begins_with("v=0"), "real code: a reply reported by a player decodes (%d candidates)" % (rd.candidates.size() if rd != null else -1))
+	_check(RTCManager._decode_blob(real.substr(0, 812)) == null and RTCManager.decode_error.contains("812 characters read") and RTCManager.decode_error.contains("CG1PCOKLE"), "real code: the same code cut to 812 characters is reported with its length and start")
+	# drag positions are sent relative to the dragger's seat and turned for the receiver
+	var dvp := Vector2(1152, 648)
+	var cen := dvp / 2.0
+	var mine_bottom := Vector2(cen.x, dvp.y * 0.85)        # the dragger holds a card near their own edge
+	var wire = Net.drag_to_wire(mine_bottom, dvp, 1, 4)
+	var back = Net.drag_from_wire(wire, dvp, 1, 4)
+	_check(back.distance_to(mine_bottom) < 0.01, "drag: the dragger's own seat gets the same position back")
+	var left = Net.drag_from_wire(wire, dvp, 2, 4)      # receiver sits one seat after the dragger
+	var top = Net.drag_from_wire(wire, dvp, 3, 4)
+	var right = Net.drag_from_wire(wire, dvp, 4, 4)
+	_check(top.y < cen.y - 100.0 and absf(top.x - cen.x) < 1.0, "drag: opposite seat sees the card at the TOP, not at the dragger's bottom (%s)" % str(top))
+	_check(left.x > cen.x + 100.0 and absf(left.y - cen.y) < 1.0 or left.x < cen.x - 100.0 and absf(left.y - cen.y) < 1.0, "drag: a neighbour sees it at the side (%s)" % str(left))
+	_check(left.x != right.x and absf((left.x - cen.x) + (right.x - cen.x)) < 1.0, "drag: the two neighbours see it on opposite sides")
+	# the position matches where the table puts that seat's hand
+	var LPm = preload("res://scenes/layout_profile.gd")
+	var f = LPm.seat_frame({}, posmod(1 - 3, 4), 4, dvp)
+	var want_dir: Vector2 = (f.base - cen).normalized()
+	_check((top - cen).normalized().dot(want_dir) > 0.999, "drag: it lies on the line towards where the dragger's seat is drawn for the receiver")
+	# other screens: the position is a fraction of the screen, so a phone dragger and a desktop receiver agree
+	var phone := Vector2(390, 844)
+	var w2 = Net.drag_to_wire(Vector2(195, 700), phone, 1, 4)
+	var same_seat = Net.drag_from_wire(w2, dvp, 1, 4)
+	_check(absf(same_seat.x - cen.x) < 0.01 and absf(same_seat.y / dvp.y - 700.0 / 844.0) < 0.001, "drag: screen sizes may differ, the position scales")
+	_check(Net.drag_to_wire(Vector2(10, 20), dvp, 0, 4) == Vector2(10, 20) and Net.drag_from_wire(Vector2(10, 20), dvp, 2, 4) == Vector2(10, 20), "drag: without seats (sandbox) the plain position is used")
+	_check(Net.drag_from_wire("x", dvp, 1, 4) == null and Net.drag_from_wire([1, 2], dvp, 1, 4) == null and Net.drag_from_wire([9, 0, 0], dvp, 1, 4) == null and Net.drag_from_wire([1, "a", 0], dvp, 1, 4) == null and Net.drag_from_wire([1, INF, 0], dvp, 1, 4) == null and Net.drag_from_wire(null, dvp, 1, 4) == null, "drag: malformed messages are ignored")
+	var wild = Net.drag_from_wire([2, 1e30, -1e30], dvp, 1, 4)
+	_check(wild != null and absf(wild.x) < 4000.0 and absf(wild.y) < 4000.0, "drag: absurd values are clamped to the screen")
+	# each player is told THEIR seat outright
+	GameEngine._info = {"n": 4, "names": ["a", "b", "c", "d"], "seat_of_peer": {1: 1, 2: 2, 3: 3}, "packs": []}
+	_check(GameEngine._info_for(3).seat == 3 and GameEngine._info_for(2).seat == 2 and GameEngine._info_for(1).seat == 1, "match info: every player is told their own seat")
+	_check(GameEngine._info_for(9).seat == 0 and not GameEngine._info.has("seat"), "match info: an unknown peer gets 0, and the shared info is not modified")
+	GameEngine._info = {}
 	print("RESULT: %s" % ("PASS" if _fails == 0 else "%d FAILED" % _fails))
 	get_tree().quit(_fails)

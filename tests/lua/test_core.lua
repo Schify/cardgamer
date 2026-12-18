@@ -1451,3 +1451,75 @@ T.test("options: declared in Lua, a missing or foreign value becomes the default
 	T.eq(got({ target = 50, mode = "b" }), "50/b")
 	T.eq(got({ target = 75, mode = "zzz" }), "100/a", "values the game does not offer are replaced")
 end)
+
+T.group("game log")
+local LOG_MOD = [[cg.game{ id="l", name="L", players={3}, start="s", log = %s,
+	states = { s = { enter = function(g)
+		g:log("hello everybody")
+		g:log("secret for two", { seats = 2, kind = "private" })
+		g:log("for one and three", { seats = { 1, 3 } })
+		g:log("nobody", { seats = 9 })
+		g:log("by two\n\twith control chars", { by = 2, kind = "play" })
+		g:announce("a toast")
+		g:expect("all")
+	end } } }]]
+local function logs(gm, seat) local r = {} for _, o in ipairs(gm:ops(seat, "log")) do r[#r + 1] = o.text end return r end
+
+T.test("log: off by default, the calls do nothing and no log op or flag is sent", function()
+	local gm = T.start(LOG_MOD:format("nil"), 3, 1)
+	for s = 1, 3 do T.eq(#gm:ops(s, "log"), 0); T.eq(#gm:ops(s, "logall"), 0) end
+end)
+
+T.test("log: on, everybody gets the public entries, private ones only reach their seats", function()
+	local gm = T.start(LOG_MOD:format("true"), 3, 1)
+	T.eq(logs(gm, 1), { "hello everybody", "for one and three", "by two  with control chars", "a toast" })
+	T.eq(logs(gm, 2), { "hello everybody", "secret for two", "by two  with control chars", "a toast" })
+	T.eq(logs(gm, 3), { "hello everybody", "for one and three", "by two  with control chars", "a toast" })
+	T.eq(#gm:ops(1, "logall"), 1, "clients are told this game has a log")
+	local e = gm:ops(1, "log")[3]
+	T.eq({ e.kind, e.by, e.stage }, { "play", 2, "s" })
+	T.eq(gm:ops(1, "log")[1].id, 1)
+end)
+
+T.test("log: a reconnecting player gets the entries they may see, in order, and nothing private of others", function()
+	local gm = T.start(LOG_MOD:format("true"), 3, 1)
+	local snap = gm:view(2)
+	local all
+	for _, o in ipairs(gm.log[2]) do if o.op == "logall" then all = o end end
+	local texts = {}
+	for _, e in ipairs(all.entries) do texts[#texts + 1] = e.text end
+	T.eq(texts, { "hello everybody", "secret for two", "by two  with control chars", "a toast" })
+	gm:view(1)
+	local last
+	for _, o in ipairs(gm.log[1]) do if o.op == "logall" then last = o end end
+	for _, e in ipairs(last.entries) do T.no(e.text:find("secret"), "seat 1 must not receive seat 2's private entry") end
+end)
+
+T.test("log: announce can be left out, and the number of kept entries is capped", function()
+	local gm = T.start(LOG_MOD:format("{ announce = false }"), 3, 1)
+	for _, t in ipairs(logs(gm, 1)) do T.no(t == "a toast", "announce is not logged") end
+	local src = [[cg.game{ id="l", name="L", players={3}, start="s", log = { keep = 25 },
+		states = { s = { enter = function(g) for i = 1, 60 do g:log("e" .. i) end; g:expect("all") end } } }]]
+	local gm2 = T.start(src, 3, 1)
+	gm2:view(1)
+	local last
+	for _, o in ipairs(gm2.log[1]) do if o.op == "logall" then last = o end end
+	T.eq(#last.entries, 25); T.eq(last.entries[1].text, "e36"); T.eq(last.entries[25].text, "e60")
+end)
+
+T.test("log: text is cut to 200 characters and a non-string is turned into one", function()
+	local src = [[cg.game{ id="l", name="L", players={3}, start="s", log = true,
+		states = { s = { enter = function(g) g:log(string.rep("x", 500)); g:log(42); g:log(nil); g:expect("all") end } } }]]
+	local gm = T.start(src, 3, 1)
+	local t = logs(gm, 1)
+	T.eq(#t[1], 200); T.eq(t[2], "42"); T.eq(t[3], "nil")
+end)
+
+T.test("log: cg.card_name", function()
+	local src = [[cg.game{ id="l", name="L", players={3}, start="s", log = true,
+		states = { s = { enter = function(g)
+			g:log(cg.card_name({ suit = "clubs", rank = 7 })); g:log(cg.card_name({ suit = "spades", rank = 14 }))
+			g:log(cg.card_name({ suit = "hearts", rank = 12 })); g:log(cg.card_name({ id = "dragon" })); g:log(cg.card_name(nil))
+			g:expect("all") end } } }]]
+	T.eq(logs(T.start(src, 3, 1), 1), { "the 7 of clubs", "the ace of spades", "the queen of hearts", "dragon", "a card" })
+end)

@@ -29,6 +29,8 @@ signal relay_guess_updated(id: int, is_likely_relay: bool, avg_rtt_ms: float)
 signal coordination_failed(reason: String)
 signal room_created(code: String)  # host, coordination mode
 signal joined_room(client_id: int)  # client, coordination mode
+signal link_state(remote_id: int, text: String)          # human-readable progress of a link while it is being set up
+signal connection_failed(remote_id: int, reason: String) # a link that was being set up did not come up
 
 const HOST_ID := 1
 const PING_INTERVAL_SEC := 2.0
@@ -69,6 +71,23 @@ func peer_ping(id: int) -> float:
 
 func is_peer_likely_relay(id: int) -> bool:
 	return _relay_guess.get(id, false)
+
+const LINK_TIMEOUT_SEC := 25.0      # after both descriptions are exchanged, the link should be up within this
+const CONN_NAMES := ["new", "connecting", "connected", "disconnected", "failed", "closed"]
+const GATHER_NAMES := ["new", "gathering", "complete"]
+const FAIL_HINT := " If you are on different networks (for example a phone on mobile data), a relay (TURN) server is usually needed: see 'Server address' on the Play online page."
+
+# Is a WebRTC implementation present in this build? Desktop and Android need the godot-webrtc-native extension;
+# the web export has WebRTC built in. Without it nothing below can work, and Godot may only print obscure errors.
+static func webrtc_available() -> bool:
+	var pc := WebRTCPeerConnection.new()
+	var err := pc.initialize({"iceServers": []})
+	return err == OK
+
+var last_error := ""                # why the last manual step was refused ("" = it was not)
+
+func _log(text: String) -> void:
+	print("[rtc] ", text)
 
 var _coord_socket := WebSocketPeer.new()
 var _coord_connected := false
@@ -193,7 +212,7 @@ func _handle_coord_message(data: Dictionary) -> void:
 			var cid = int(data.get("client_id", 0))
 			_finalize_client_id(cid)
 			joined_room.emit(cid)
-			_begin_client_offer(HOST_ID)
+			_begin_client_offer(HOST_ID, true)
 		"signal":
 			var from_id = int(data.get("from", 0)) if data.get("from") != "host" else HOST_ID
 			var payload: Dictionary = data.get("payload", {})
@@ -213,56 +232,101 @@ func manual_create_join_offer() -> void:
 	_begin_client_offer(HOST_ID)
 
 # HOST SIDE, step 1: paste the client's offer blob, get back an answer blob.
+# Returns the player's connection id, or -1 (see last_error).
 func manual_accept_join_offer(blob: String) -> int:
+	last_error = ""
+	if multiplayer_peer == null or not is_host:
+		last_error = "Start hosting first"
+		return -1
 	var parsed = _decode_blob(blob)
 	if parsed == null:
+		last_error = decode_error
 		return -1
-	var remote_id = _next_manual_client_id
-	_next_manual_client_id += 1
+	if parsed.type != "offer":
+		last_error = "That is a reply code, not a player's code. Paste the code the player made."
+		return -1
+	# The player's own id travels in their code, so both sides call the connection by the same number
+	# (Godot's multiplayer needs that). Older codes without one get the next free number.
+	var remote_id: int = int(parsed.get("id", 0))
+	if remote_id < 2 or remote_id > 2147483646 or multiplayer_peer.has_peer(remote_id):
+		if remote_id != 0:
+			last_error = "This code was already used. Ask the player for a new one."
+			return -1
+		remote_id = _next_manual_client_id
+		while multiplayer_peer.has_peer(remote_id):
+			remote_id += 1
+		_next_manual_client_id = remote_id + 1
 
 	var pc := WebRTCPeerConnection.new()
-	pc.initialize({"iceServers": ice_servers})
-	multiplayer_peer.add_peer(pc, remote_id)
+	if pc.initialize({"iceServers": ice_servers}) != OK:
+		last_error = "WebRTC is not available in this build (the webrtc-native extension is missing)"
+		return -1
+	if multiplayer_peer.add_peer(pc, remote_id) != OK:
+		last_error = "Could not add the player (connection id %d)" % remote_id
+		return -1
 
 	_pending_handshakes[remote_id] = {
-		"pc": pc, "candidates": [], "role": "answer", "done": false
+		"pc": pc, "candidates": [], "role": "answer", "done": false, "coord": false, "t0": Time.get_ticks_msec()
 	}
 	pc.session_description_created.connect(_on_sdp_created.bind(remote_id))
 	pc.ice_candidate_created.connect(_on_ice_candidate.bind(remote_id))
 
-	# WebRTCPeerConnection has no separate create_answer() call — setting a
+	# WebRTCPeerConnection has no separate create_answer() call: setting a
 	# remote description of type "offer" makes it generate the answer on
 	# its own and fire session_description_created(type="answer", ...).
-	pc.set_remote_description("offer", parsed.get("sdp", ""))
-	for c in parsed.get("candidates", []):
-		pc.add_ice_candidate(c.get("media", ""), int(c.get("index", 0)), c.get("name", ""))
+	var err := pc.set_remote_description("offer", parsed.sdp)
+	if err != OK:
+		last_error = "The player's code was refused by WebRTC (error %d)" % err
+		_pending_handshakes.erase(remote_id)
+		return -1
+	_pending_handshakes[remote_id]["remote_at"] = Time.get_ticks_msec()
+	for c in parsed.candidates:
+		pc.add_ice_candidate(c.media, int(c.index), c.name)
+	_log("host: accepted player %d's code (%d candidates)" % [remote_id, parsed.candidates.size()])
 	return remote_id
 
-# CLIENT SIDE, step 2: paste the host's answer blob to complete the connection.
-func manual_accept_answer(blob: String) -> void:
+# CLIENT SIDE, step 2: paste the host's answer blob to complete the connection. Returns "" or what is wrong.
+func manual_accept_answer(blob: String) -> String:
+	last_error = ""
 	var parsed = _decode_blob(blob)
 	if parsed == null:
-		return
-	var handshake = _pending_handshakes.get(HOST_ID)
-	if handshake == null:
-		return
-	var pc: WebRTCPeerConnection = handshake["pc"]
-	pc.set_remote_description("answer", parsed.get("sdp", ""))
-	for c in parsed.get("candidates", []):
-		pc.add_ice_candidate(c.get("media", ""), int(c.get("index", 0)), c.get("name", ""))
+		last_error = decode_error
+	elif parsed.type != "answer":
+		last_error = "That is a player's code, not the host's reply."
+	elif not _pending_handshakes.has(HOST_ID):
+		last_error = "Make your code first (and use the reply to that code: a new code needs a new reply)."
+	else:
+		var handshake: Dictionary = _pending_handshakes[HOST_ID]
+		if not handshake.has("sdp"):
+			last_error = "Your code is not ready yet. Wait until it appears."
+		elif handshake.has("remote_at"):
+			last_error = "This reply was already used. Make a new code for a new attempt."
+		else:
+			var pc: WebRTCPeerConnection = handshake["pc"]
+			var err := pc.set_remote_description("answer", parsed.sdp)
+			if err != OK:
+				last_error = "The reply was refused by WebRTC (error %d). Is it the reply to THIS code?" % err
+			else:
+				handshake["remote_at"] = Time.get_ticks_msec()
+				for c in parsed.candidates:
+					pc.add_ice_candidate(c.media, int(c.index), c.name)
+				_log("client: accepted the host's reply (%d candidates)" % parsed.candidates.size())
+	return last_error
 
 
-func _begin_client_offer(remote_id: int) -> void:
+func _begin_client_offer(remote_id: int, coord := false) -> void:
 	var pc := WebRTCPeerConnection.new()
 	pc.initialize({"iceServers": ice_servers})
 	multiplayer_peer.add_peer(pc, remote_id)
 
 	_pending_handshakes[remote_id] = {
-		"pc": pc, "candidates": [], "role": "offer", "done": false
+		"pc": pc, "candidates": [], "role": "offer", "done": false, "coord": coord, "t0": Time.get_ticks_msec()
 	}
 	pc.session_description_created.connect(_on_sdp_created.bind(remote_id))
 	pc.ice_candidate_created.connect(_on_ice_candidate.bind(remote_id))
 	pc.create_offer()
+	if coord:
+		call_deferred("_flush_coord_signal_when_ready", remote_id)   # send the offer through the bridge when it is complete
 
 
 func _on_sdp_created(type_: String, sdp: String, remote_id: int) -> void:
@@ -289,7 +353,7 @@ func _handle_incoming_signal(from_id: int, payload: Dictionary) -> void:
 		var pc := WebRTCPeerConnection.new()
 		pc.initialize({"iceServers": ice_servers})
 		multiplayer_peer.add_peer(pc, from_id)
-		_pending_handshakes[from_id] = {"pc": pc, "candidates": [], "role": "answer", "done": false}
+		_pending_handshakes[from_id] = {"pc": pc, "candidates": [], "role": "answer", "done": false, "coord": true}
 		pc.session_description_created.connect(_on_sdp_created.bind(from_id))
 		pc.ice_candidate_created.connect(_on_ice_candidate.bind(from_id))
 		pc.set_remote_description("offer", payload.get("sdp", ""))
@@ -331,18 +395,65 @@ func _flush_coord_signal_when_ready(remote_id: int) -> void:
 		call_deferred("_flush_coord_signal_when_ready", remote_id)
 
 
+const JoinCode := preload("res://scenes/join_code.gd")
+const MAX_BLOB_CHARS := 40000
+var decode_error := ""             # why the last pasted code could not be read
+const MAX_CANDIDATES := 40
+
+# A pasted blob is untrusted text: size-limited and reduced to {type, sdp, candidates[{media,index,name}]}, or null.
 func _decode_blob(blob: String):
-	var raw = Marshalls.base64_to_utf8(blob.strip_edges())
+	decode_error = ""
+	var raw := ""
+	var r := JoinCode.decode(blob)
+	if r.ok:
+		raw = r.text
+	elif r.error == "not a code" and not blob.strip_edges().begins_with(JoinCode.PREFIX) and not blob.strip_edges().to_upper().begins_with(JoinCode.PREFIX):
+		# an older code (plain base64): tolerate wrapping, and a "+" that turned into a space
+		var text := blob
+		for ws in ["\n", "\r", "\t"]:
+			text = text.replace(ws, "")
+		text = text.strip_edges().replace(" ", "+")
+		if text.length() >= 16 and text.length() <= MAX_BLOB_CHARS and not text.contains("CG1"):
+			raw = Marshalls.base64_to_utf8(text)
+		if raw == "":
+			decode_error = "The text is not a code (%d characters)." % r.chars
+			return null
+	else:
+		match r.error:
+			"cut off", "cut off or altered":
+				decode_error = "The code is incomplete or was changed while copying: %d characters read, starting %s and ending %s. Compare with the original (its length is shown under it) and copy it again, all of it." % [r.chars, r.head, r.tail]
+			"altered":
+				decode_error = "The code contains characters that are not part of a code (%d characters read). Copy it again." % r.chars
+			"empty":
+				decode_error = "Nothing was pasted."
+			_:
+				decode_error = "The text is not a code (%d characters)." % r.chars
+		return null
 	if raw == "":
+		decode_error = "The code is empty."
 		return null
 	var parsed = JSON.parse_string(raw)
-	if not (parsed is Dictionary):
+	if not (parsed is Dictionary) or not (parsed.get("sdp", null) is String) or str(parsed.sdp).length() > 20000:
+		decode_error = "The code does not contain a connection offer."
 		return null
-	return parsed
+	var cands: Array = []
+	var src = parsed.get("candidates", [])
+	if src is Array:
+		for c in src:
+			if cands.size() >= MAX_CANDIDATES:
+				break
+			if c is Dictionary and c.get("name", null) is String and str(c.name).length() <= 400 \
+					and (c.get("media", "") is String) and (c.get("index", 0) is int or c.get("index", 0) is float):
+				cands.append({"media": str(c.get("media", "")).left(64), "index": clampi(int(c.get("index", 0)), 0, 64), "name": str(c.name)})
+	var pid = parsed.get("id", 0)
+	return {"type": str(parsed.get("type", "")).left(16), "sdp": str(parsed.sdp), "candidates": cands,
+		"id": clampi(int(pid), 0, 2147483646) if (pid is int or pid is float) else 0}
 
 func _encode_blob(desc_type: String, sdp: String, candidates: Array) -> String:
 	var payload = {"type": desc_type, "sdp": sdp, "candidates": candidates}
-	return Marshalls.utf8_to_base64(JSON.stringify(payload))
+	if desc_type == "offer" and not is_host:
+		payload["id"] = self_id
+	return JoinCode.encode(JSON.stringify(payload))
 
 
 # --- Per-frame: poll manual handshakes for gathering completion, ping peers
@@ -381,13 +492,15 @@ func _process(delta: float) -> void:
 			_coord_socket.close()
 			coordination_failed.emit("Timed out waiting for the bridge server to respond")
 
+	_watch_links()
+
 	# Manual-mode: check each pending handshake for completed ICE gathering,
 	# emit the copy-paste blob exactly once.
 	for remote_id in _pending_handshakes.keys():
 		var handshake = _pending_handshakes[remote_id]
-		if handshake.get("done", false):
-			continue
-		if not handshake.has("sdp"):
+		if handshake.get("done", false) or handshake.get("coord", false):
+			continue    # bridge handshakes are sent by _flush_coord_signal_when_ready, not shown as a blob
+		if handshake.has("sdp") == false:
 			continue
 		var pc: WebRTCPeerConnection = handshake["pc"]
 		if pc.get_gathering_state() == WebRTCPeerConnection.GATHERING_STATE_COMPLETE:
@@ -400,6 +513,32 @@ func _process(delta: float) -> void:
 		_ping_timer = 0.0
 		_send_pings()
 
+
+# Follow every link that is being set up: log and report each state change, and say so when it fails or takes too long.
+func _watch_links() -> void:
+	for remote_id in _pending_handshakes.keys():
+		var h: Dictionary = _pending_handshakes[remote_id]
+		if h.get("up", false) or h.get("failed", false):
+			continue
+		var pc: WebRTCPeerConnection = h["pc"]
+		var cs := int(pc.get_connection_state())
+		var gs := int(pc.get_gathering_state())
+		if cs != h.get("cs", -1) or gs != h.get("gs", -1):
+			h["cs"] = cs
+			h["gs"] = gs
+			var text := "link %s, candidates %s" % [CONN_NAMES[clampi(cs, 0, 5)], GATHER_NAMES[clampi(gs, 0, 2)]]
+			_log("peer %d: %s" % [remote_id, text])
+			link_state.emit(remote_id, text)
+		if cs == WebRTCPeerConnection.STATE_CONNECTED:
+			h["up"] = true
+			link_state.emit(remote_id, "connected")
+		elif cs == WebRTCPeerConnection.STATE_FAILED or cs == WebRTCPeerConnection.STATE_CLOSED:
+			h["failed"] = true
+			connection_failed.emit(remote_id, "The connection could not be established." + FAIL_HINT)
+		elif h.has("remote_at") and (Time.get_ticks_msec() - int(h.remote_at)) / 1000.0 > LINK_TIMEOUT_SEC:
+			h["failed"] = true
+			_log("peer %d: no link %d s after the codes were exchanged" % [remote_id, int(LINK_TIMEOUT_SEC)])
+			connection_failed.emit(remote_id, "No connection after %d seconds." % int(LINK_TIMEOUT_SEC) + FAIL_HINT)
 
 func _send_pings() -> void:
 	if multiplayer_peer == null:

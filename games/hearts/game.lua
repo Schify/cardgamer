@@ -9,6 +9,7 @@ local game = cg.game{
 	id = "hearts", name = "Hearts",
 	players = { 3, 4, 5 },
 	options = { { id = "target", values = { 50, 100 }, default = 100 } },
+	log = true,                                    -- players can open a log of the game (Log button, game menu)
 	start = "deal",
 }
 
@@ -82,6 +83,7 @@ local function play_card(g, p, a)
 	if not ok then return false, why end
 
 	g:move(c, "trick", { by = p.seat })
+	g:log(("%s played %s"):format(g.players[p.seat].name, cg.card_name(c)), { kind = "play", by = p.seat })
 	g.s.plays[#g.s.plays + 1] = { seat = p.seat, card = c }
 	if c.suit == "hearts" then g.s.hearts_broken = true end
 
@@ -94,6 +96,9 @@ local function play_card(g, p, a)
 	g:expect({})
 	g:pause(1.0)
 	local winner = cg.trick.winner(g.s.plays)
+	local pts = 0
+	for _, pl in ipairs(g.s.plays) do pts = pts + card_points(pl.card) end
+	g:log(("%s took the trick%s"):format(g.players[winner].name, pts > 0 and (" (%d point%s)"):format(pts, pts == 1 and "" or "s") or ""), { kind = "trick", by = winner })
 	for _, pl in ipairs(g.s.plays) do g:move(pl.card, g:z("taken", winner), { delay = 0.1 }) end
 	g.s.plays, g.s.tricks_played = {}, g.s.tricks_played + 1
 	if g:z("hand", winner):count() == 0 then
@@ -111,6 +116,7 @@ game.states.deal = {
 		g.s.dir = dirs[(g.s.round - 1) % #dirs + 1]
 		g:set("round", g.s.round)
 		g:set("pass", g.s.dir)
+		g:log(("Round %d: %s"):format(g.s.round, g.s.dir == "hold" and "no passing" or ("pass " .. g.s.dir)), { kind = "round" })
 		local deck, gone = {}, {}
 		for _, r in ipairs(REMOVED[g.n] or {}) do gone[r[1] .. r[2]] = true end
 		for _, c in ipairs(cg.deck.standard()) do
@@ -155,9 +161,14 @@ game.states.pass = {
 	on_done = function(g)                                  -- everyone has picked
 		for seat = 1, g.n do
 			local dest = g:next_seat(seat, PASS_STEP[g.s.dir])
+			local names = {}
 			for _, c in ipairs(g:z("pass", seat):list()) do
+				names[#names + 1] = cg.card_name(c)
 				g:move(c, g:z("hand", dest), { delay = 0.1 })
 			end
+			-- what you passed and what you got is for you alone
+			g:log(("You passed %s to %s"):format(table.concat(names, ", "), g.players[dest].name), { kind = "pass", seats = seat })
+			g:log(("%s passed you %s"):format(g.players[seat].name, table.concat(names, ", ")), { kind = "pass", seats = dest })
 		end
 		g:go("play")
 	end,
@@ -189,6 +200,7 @@ game.states.score = {
 		end
 		for seat = 1, g.n do
 			g:add_points(seat, moon and (seat == moon and 0 or 26) or round[seat])
+			g:log(("%s: %+d (total %d)"):format(g.players[seat].name, moon and (seat == moon and 0 or 26) or round[seat], g.players[seat].points), { kind = "score", by = seat })
 		end
 		g:announce(moon and (g.players[moon].name .. " shot the moon!") or "Round over")
 		g:pause(2)

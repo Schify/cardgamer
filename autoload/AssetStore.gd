@@ -564,7 +564,8 @@ func _finish(img: Image, target_h: int) -> Texture2D:
 	if img.get_height() != target_h and target_h > 0:
 		var w := maxi(1, int(round(float(img.get_width()) * float(target_h) / float(img.get_height()))))
 		img.resize(w, target_h, Image.INTERPOLATE_LANCZOS)
-		img.generate_mipmaps()
+	if not img.has_mipmaps():
+		img.generate_mipmaps()           # always: a face that needed no resize must filter as smoothly when drawn slanted
 	return ImageTexture.create_from_image(img)
 
 # Plain coloured card used while an image is missing; the card draws its id as text on top.

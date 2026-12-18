@@ -177,3 +177,27 @@ navigation (hosting or being joined always shows the lobby), and every page fits
 * `tests/godot/t_room.tscn`: ping classes/text, sanitising of the room state a client receives (types, lengths, row count), engine roster with ping/state.
 * `t_ui` also builds the lobby as host and as a joined client (fed a simulated host message) and checks rows, ping text, relay marker and the host's game choice.
 * Not covered: the actual broadcast over WebRTC (`GameEngine._room_state`, `_set_ready`).
+
+## Bridge and manual connecting
+
+* `cd bridge && node test.js` (or `./run_tests.sh bridge`): relay in both directions, forged senders, payload validation, garbage and oversized frames, rate and size limits, origin allow-list, host/player leaving.
+* `t_room` also checks the pasted connection codes (size cap, junk refused, candidates capped); `t_ui` builds the manual pages and the lobby for a manual host and a joined player.
+* Not covered anywhere: a real WebRTC handshake (needs the webrtc-native extension on desktop, or a browser), through the bridge or by codes.
+
+## Game log and seat handling (added with the log)
+
+* Lua: `test_core` group "game log" (off by default, private entries, reconnect snapshot, cap, sanitising, `cg.card_name`); `test_hearts` checks the real Hearts log.
+* `t_ui` (`_game_log`): the panel, live entries, filter, size cap, small screens. `t_replay` checks the log fills during a replay.
+* Fixtures `hearts_seat2_replay.json`, `hearts_seat3_replay.json`, `hearts_seat3_reconnect_replay.json` are the view of seats 2 and 3 (recorder: `... record_replay.lua out.json seed reconnect_at moddir players my_seat`).
+  `t_replay` reads the seat from the file name (`_seatN_`) and checks that wherever you sit your own hand is at the bottom, upright, playable, and that other seats' hands are not.
+* `t_room` checks that every player is told their own seat (`GameEngine._info_for`) and the connection ids in manual codes.
+
+## Connection diagnostics (added with the Android/manual fixes)
+
+* `t_room`: pasted codes with line breaks inside, explained errors for wrong/missing codes, relay (TURN) address checks, `webrtc_available()`.
+* In a build without the WebRTC extension (like the headless test binary) Godot prints `No default WebRTC extension configured`; that output is expected there.
+* Not covered: a real WebRTC link (link-state reporting, the 25 s timeout) and Android rotation: both need a device.
+
+## Drag sync
+
+* `t_room` ("drag:" checks): a dragged card's position travels relative to the dragger's seat and is turned for each receiver (`Net.drag_to_wire` / `drag_from_wire`), sizes of screens may differ, malformed messages are ignored. The cosmetic motion over the network itself is not covered.

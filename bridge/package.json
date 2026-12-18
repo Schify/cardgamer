@@ -1,0 +1,10 @@
+{
+  "name": "cardgamer-bridge",
+  "version": "1.0.0",
+  "description": "Signaling relay for CardGamer: forwards WebRTC offers/answers between a host and its players. Carries no game data.",
+  "main": "bridge.js",
+  "scripts": { "start": "node bridge.js", "test": "node test.js" },
+  "dependencies": { "ws": "8.18.0" },
+  "license": "MIT",
+  "private": true
+}

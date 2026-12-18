@@ -581,3 +581,24 @@ T.test("hearts: the 'target' option sets the point limit (50 ends sooner than 10
 	local short, long = rounds_to_end({ target = 50 }), rounds_to_end({})
 	T.ok(short < long, ("target 50 (%s rounds) ends before the default 100 (%s rounds)"):format(tostring(short), tostring(long)))
 end)
+
+T.test("hearts log: plays, tricks, passes (private) and scores are logged", function()
+	local list = {}
+	for i = 1, 4 do list[i] = { name = "B" .. i, bot = true } end
+	local gm = T.start_files(files, mod.entry, list, 3, { target = 50 })
+	for tick = 1, 40 do gm:tick(5) end
+	local function kinds(seat) local k = {} for _, o in ipairs(gm:ops(seat, "log")) do k[o.kind] = (k[o.kind] or 0) + 1 end return k end
+	local k1 = kinds(1)
+	T.ok((k1.play or 0) >= 52 and (k1.trick or 0) >= 13 and (k1.score or 0) >= 4 and (k1.round or 0) >= 1, "public kinds: " .. J.encode(k1))
+	T.eq(#gm:ops(1, "logall"), 1)
+	local texts = {}
+	for _, o in ipairs(gm:ops(1, "log")) do texts[#texts + 1] = o.text end
+	T.ok(table.concat(texts, "\n"):find("played the %d+ of") or table.concat(texts, "\n"):find("played the %a+ of"), "a play reads naturally")
+	-- a pass entry is for exactly one seat: what I passed, or what I received
+	for _, o in ipairs(gm:ops(1, "log")) do
+		if o.kind == "pass" then T.ok(o.text:find("^You passed") or o.text:find("passed you"), "seat 1 only sees its own pass entries: " .. o.text) end
+	end
+	local passes = {}
+	for s = 1, 4 do passes[s] = #gm:ops(s, "log") end
+	T.ok(kinds(1).pass and kinds(1).pass >= 2, "seat 1 got its pass entries")
+end)

@@ -30,23 +30,62 @@ func card_id(suit, rank) -> int:
 	return SUITS.find(suit) * 16 + rank
 
 # ---------- FAST layer (cosmetic, lossy) ----------
+# A drag position is sent as where the card is in the DRAGGER's view relative to the dragger's seat: the screen centre is
+# (0,0), the dragger's own side (the bottom of their screen) is +y, and both axes are scaled by half the screen. A receiver
+# who sits elsewhere turns that by the angle between the two seats, so the card moves where the dragger's hand IS for them,
+# not to the same absolute pixel. (Without seats, e.g. the sandbox, the plain screen position is sent.)
+const MAX_Q := 2.0
+
+# gpos (screen pixels) -> the wire form: [seat, x, y] or the Vector2 itself when there are no seats
+static func drag_to_wire(gpos: Vector2, vp: Vector2, my_seat: int, n: int):
+	if my_seat < 1 or my_seat > n or vp.x <= 0.0 or vp.y <= 0.0:
+		return gpos
+	var q := (gpos - vp / 2.0) / (vp / 2.0)
+	return [my_seat, clampf(q.x, -MAX_Q, MAX_Q), clampf(q.y, -MAX_Q, MAX_Q)]
+
+# the wire form -> screen pixels for the receiver, or null when it is not something we understand
+static func drag_from_wire(w, vp: Vector2, my_seat: int, n: int):
+	if w is Vector2:
+		return w if (is_finite(w.x) and is_finite(w.y)) else null
+	if not (w is Array) or w.size() != 3 or n < 1 or vp.x <= 0.0 or vp.y <= 0.0:
+		return null
+	for v in w:
+		if not (v is int or v is float) or not is_finite(float(v)):
+			return null
+	var seat := int(w[0])
+	if seat < 1 or seat > n:
+		return null
+	var q := Vector2(clampf(float(w[1]), -MAX_Q, MAX_Q), clampf(float(w[2]), -MAX_Q, MAX_Q))
+	if my_seat >= 1 and my_seat <= n:
+		q = q.rotated(TAU * float(posmod(seat - my_seat, n)) / float(n))   # the same turn the table gives that seat
+	return vp / 2.0 + q * vp / 2.0
+
+func _screen() -> Vector2:
+	if GameEngine.active and GameEngine.view != null and GameEngine.view.has_method("_vp"):
+		return GameEngine.view._vp()
+	return get_window().get_visible_rect().size
+
 func send_drag(id, gpos):
 	var now := Time.get_ticks_msec()
 	if !is_online() or now - _last_fast < FAST_MS:
 		return
 	_last_fast = now
-	fx_drag.rpc(id, gpos)
+	var seat := GameEngine.local_seat if GameEngine.active else 0
+	fx_drag.rpc(id, drag_to_wire(gpos, _screen(), seat, GameEngine.seat_count))
 
 @rpc("any_peer", "unreliable_ordered")
-func fx_drag(id, gpos):
+func fx_drag(id, w):
 	if multiplayer.is_server():  # star topology: host relays to the other clients
 		var sender := multiplayer.get_remote_sender_id()
 		for p in multiplayer.get_peers():
 			if p != sender:
-				fx_drag.rpc_id(p, id, gpos)
+				fx_drag.rpc_id(p, id, w)
 	var c = cards.get(id)
 	if c:
-		c.remote_drag(gpos)
+		var seat := GameEngine.local_seat if GameEngine.active else 0
+		var pos = drag_from_wire(w, _screen(), seat, GameEngine.seat_count)
+		if pos != null:
+			c.remote_drag(pos)
 
 # ---------- RELIABLE layer (host authoritative) ----------
 func act(action: String, args: Array):

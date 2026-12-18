@@ -33,6 +33,16 @@ var _lobby_wait: Label
 var _lobby_sig := ""
 var _lobby_pings := {}          # row key -> Label, updated in place so a changing ping does not rebuild the list
 var _lobby_game: Label
+var _man_offer: TextEdit          # join: my code, to send to the host
+var _man_reply_in: TextEdit       # join: the host's reply
+var _man_in: TextEdit             # host: a player's code
+var _man_out: TextEdit            # host: my reply for that player
+var _server_edit: LineEdit
+var _turn_url: LineEdit
+var _turn_user: LineEdit
+var _turn_pass: LineEdit
+var _rejoin_copy: Button
+var _man_box: VBoxContainer       # host: the whole add-a-player block, in the lobby
 var _lobby_ready: CheckButton
 var _lobby_clock := 0.0
 var _rejoin_btn: Button
@@ -70,13 +80,18 @@ func _ready():
 	_build_home()
 	_build_bots()
 	_build_online()
+	_build_manual()
+	_build_manual_join()
 	_build_connecting()
 	_build_lobby()
+	RTCManager.manual_blob_ready.connect(_on_blob)
 
 	get_viewport().size_changed.connect(_fit)
 	UI.changed.connect(_fit)
 	Session.status.connect(_on_session_status)
 	RTCManager.signaling_status.connect(func(t): status.text = t)
+	RTCManager.link_state.connect(func(_id, t): status.text = "Link: " + t)
+	RTCManager.connection_failed.connect(func(_id, r): status.text = r)
 	RTCManager.coordination_failed.connect(func(r): _fail("Failed: " + r))
 	if GameEngine.notice != "":
 		status.text = GameEngine.notice
@@ -224,6 +239,26 @@ func _start_from(d: Dictionary) -> void:
 	if err != "":
 		status.text = err
 
+func _save_turn() -> void:
+	var err := Session.set_turn(_turn_url.text, _turn_user.text, _turn_pass.text)
+	if err != "":
+		status.text = err
+
+# Connecting needs a WebRTC implementation (the web export has one; desktop and Android need the webrtc-native extension).
+func _need_webrtc() -> bool:
+	if RTCManager.webrtc_available():
+		return true
+	status.text = "WebRTC is not available in this build. Desktop and Android exports need the godot-webrtc-native extension (the web export has it built in)."
+	return false
+
+# the coordination server to use: what the player typed (ws:// or wss:// only), else the default
+func _url() -> String:
+	var u := _server_edit.text.strip_edges() if _server_edit != null else ""
+	if u.begins_with("ws://") or u.begins_with("wss://"):
+		Session.bridge_url = u
+		return u
+	return SIGNAL_URL
+
 # ---------------------------------------------------------------- pages
 func _build_home() -> void:
 	var p := _page_box("home")
@@ -245,18 +280,50 @@ func _build_bots() -> void:
 func _build_online() -> void:
 	var p := _page_box("online")
 	_button(p, "Host a room", func():
+		if not _need_webrtc():
+			return
 		_connecting = true
 		RTCManager.start_as_host()
-		RTCManager.try_coordination_host(SIGNAL_URL)
+		RTCManager.try_coordination_host(_url())
 		_apply(false))
 	p.add_child(HSeparator.new())
 	code.placeholder_text = "room code"
 	p.add_child(code)
 	_wide(code)
 	_button(p, "Join this room", func():
+		if not _need_webrtc():
+			return
 		_connecting = true
-		Session.join(SIGNAL_URL, code.text)
+		Session.join(_url(), code.text)
 		_apply(false))
+	p.add_child(HSeparator.new())
+	_button(p, "No server: connect with copy/paste codes…", func(): _goto("manual"))
+	var srv := _button(p, "Server address…", func(): pass)
+	_server_edit = LineEdit.new()
+	_server_edit.text = Session.bridge_url if Session.bridge_url != "" else SIGNAL_URL
+	_server_edit.placeholder_text = "wss://your-server/"
+	_server_edit.visible = false
+	p.add_child(_server_edit)
+	_wide(_server_edit)
+	_turn_url = LineEdit.new()
+	_turn_url.placeholder_text = "relay (optional): turn:example.com:3478"
+	_turn_url.text = Session.turn_url
+	_turn_user = LineEdit.new()
+	_turn_user.placeholder_text = "relay user"
+	_turn_user.text = Session.turn_user
+	_turn_pass = LineEdit.new()
+	_turn_pass.placeholder_text = "relay password"
+	_turn_pass.secret = true
+	_turn_pass.text = Session.turn_pass
+	for e in [_turn_url, _turn_user, _turn_pass]:
+		e.visible = false
+		e.text_changed.connect(func(_t): _save_turn())
+		p.add_child(e)
+		_wide(e)
+	srv.pressed.connect(func():
+		var v := not _server_edit.visible
+		for e in [_server_edit, _turn_url, _turn_user, _turn_pass]:
+			e.visible = v)
 	p.add_child(HSeparator.new())
 	var toggle := _button(p, "I have a rejoin code…", func(): pass)
 	_rejoin_box = VBoxContainer.new()
@@ -266,13 +333,111 @@ func _build_online() -> void:
 	_rejoin_box.add_child(rejoin_edit)
 	_wide(rejoin_edit)
 	_button(_rejoin_box, "Rejoin with this code", func():
-		if Session.apply_rejoin_code(rejoin_edit.text, SIGNAL_URL):
+		if Session.apply_rejoin_code(rejoin_edit.text, _url()):
 			_connecting = true
 			_apply(false)
 		else:
 			status.text = "That is not a rejoin code")
 	toggle.pressed.connect(func(): _rejoin_box.visible = not _rejoin_box.visible)
 	_button(p, "Back", func(): _goto("home"))
+
+# ---- connecting without a server: players swap two codes by hand (chat, mail, anything that carries text)
+func _code_box(parent: Control, editable: bool, hint: String) -> TextEdit:
+	var t := TextEdit.new()
+	t.editable = editable
+	t.placeholder_text = hint
+	t.wrap_mode = TextEdit.LINE_WRAPPING_BOUNDARY
+	t.custom_minimum_size.y = 80.0
+	parent.add_child(t)
+	t.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	# the length under the box: the same code must show the same number on both devices
+	var n := Label.new()
+	n.modulate = Color(1, 1, 1, 0.6)
+	parent.add_child(n)
+	t.set_meta("counter", n)
+	t.text_changed.connect(func(): _count_code(t))
+	_count_code(t)
+	if editable:
+		_button(parent, "Paste from clipboard", func():
+			t.text = DisplayServer.clipboard_get()
+			_count_code(t))
+	return t
+
+func _count_code(t: TextEdit) -> void:
+	var n: Label = t.get_meta("counter")
+	n.text = "%d characters" % t.text.length() if t.text != "" else ""
+
+func _set_code(t: TextEdit, text: String) -> void:
+	t.text = text
+	_count_code(t)
+
+func _build_manual() -> void:
+	var p := _page_box("manual")
+	_note(p, "Without a server, the host and each player swap two codes by hand. The first player takes a minute; later ones the same. Connection quality depends on both networks (no relay server is used unless configured).")
+	_button(p, "I am the host", func():
+		if not _need_webrtc():
+			return
+		RTCManager.reset()
+		Session.forget()
+		Session.begin_manual_host()
+		RTCManager.start_as_host()
+		_apply(false))
+	_button(p, "I am joining a host", func():
+		RTCManager.reset()
+		Session.forget()
+		_set_code(_man_offer, "")
+		_set_code(_man_reply_in, "")
+		_goto("manual_join"))
+	_button(p, "Back", func(): _goto("online"))
+
+func _build_manual_join() -> void:
+	var p := _page_box("manual_join")
+	_note(p, "1. Make your code and send it to the host.")
+	_button(p, "Make my code", func():
+		if not _need_webrtc():
+			return
+		Session.forget()
+		RTCManager.reset()
+		Session.begin_manual_client()
+		RTCManager.start_as_client()
+		RTCManager.manual_create_join_offer()
+		_set_code(_man_offer, "")
+		_man_offer.placeholder_text = "preparing (a few seconds)…")
+	_man_offer = _code_box(p, false, "your code appears here")
+	_button(p, "Copy my code", func(): DisplayServer.clipboard_set(_man_offer.text))
+	_note(p, "2. Paste the host's reply here.")
+	_man_reply_in = _code_box(p, true, "paste the host's reply")
+	_button(p, "Connect", func():
+		if _man_reply_in.text.strip_edges() == "":
+			status.text = "Paste the host's reply first"
+			return
+		var err := RTCManager.manual_accept_answer(_man_reply_in.text)
+		status.text = err if err != "" else "Connecting… (up to 25 seconds; progress is shown here)")
+	_button(p, "Back", func():
+		Session.forget()
+		RTCManager.reset()
+		_goto("manual"))
+
+# host, in the lobby: paste a player's code, send back the reply
+func _build_manual_host(p: Control) -> void:
+	_man_box = VBoxContainer.new()
+	p.add_child(_man_box)
+	_note(_man_box, "Add a player: paste their code, then send them the reply.")
+	_man_in = _code_box(_man_box, true, "paste the player's code")
+	_button(_man_box, "Make reply", func():
+		_set_code(_man_out, "")
+		if RTCManager.manual_accept_join_offer(_man_in.text) < 0:
+			status.text = RTCManager.last_error
+		else:
+			_man_out.placeholder_text = "preparing (a few seconds)…")
+	_man_out = _code_box(_man_box, false, "the reply appears here")
+	_button(_man_box, "Copy reply", func(): DisplayServer.clipboard_set(_man_out.text))
+
+func _on_blob(_id: int, role: String, blob: String) -> void:
+	if role == "offer":
+		_set_code(_man_offer, blob)
+	else:
+		_set_code(_man_out, blob)
 
 func _build_connecting() -> void:
 	var p := _page_box("connecting")
@@ -292,6 +457,7 @@ func _build_lobby() -> void:
 	p.add_child(_lobby_room)
 	_lobby_players = VBoxContainer.new()
 	p.add_child(_lobby_players)
+	_build_manual_host(p)
 	_lobby_game = _note(p, "")
 	_lobby_ready = CheckButton.new()
 	_lobby_ready.text = "I am ready"
@@ -301,14 +467,14 @@ func _build_lobby() -> void:
 	_lobby_wait = _note(p, "Waiting for the host to start the game…")
 	_lobby_pick = _make_picker(p)
 	_button(_lobby_pick.box, "Start game", func(): _start_from(_lobby_pick))
-	_button(p, "Copy rejoin code", func():
+	_rejoin_copy = _button(p, "Copy rejoin code", func():
 		DisplayServer.clipboard_set(Session.rejoin_code())
 		status.text = "Rejoin code copied (keep it secret)")
 	_button(p, "Leave room", func(): GameEngine.leave())
 
 # ---------------------------------------------------------------- which page, and keeping it right
 func _desired() -> String:
-	if RTCManager.is_host and Session.hosting_room != "":
+	if RTCManager.is_host and (Session.hosting_room != "" or Session.manual):
 		return "lobby"
 	if Session.connected and not RTCManager.is_host:
 		return "lobby"
@@ -325,7 +491,7 @@ func _apply(force: bool) -> void:
 	_shown = want
 	for n in _pages:
 		_pages[n].visible = n == want
-	_head_name.visible = want == "home" or want == "online"
+	_head_name.visible = want == "home" or want == "online" or want == "manual" or want == "manual_join"
 	_rejoin_btn.text = "Rejoin last room (%s)" % Session.room_code
 	_rejoin_btn.visible = Session.has_room() and not RTCManager.is_host
 	if want == "lobby":
@@ -344,6 +510,8 @@ func _process(delta: float) -> void:
 func _refresh_lobby() -> void:
 	var host := RTCManager.is_host
 	var room := Session.hosting_room if host else Session.room_code
+	_man_box.visible = host and Session.manual
+	_rejoin_copy.visible = not Session.manual
 	var rows: Array = GameEngine.room_rows()
 	if host and not mods.is_empty() and not _lobby_pick.counts.is_empty():
 		var ch := picker_choice(_lobby_pick)
@@ -354,7 +522,7 @@ func _refresh_lobby() -> void:
 		sig += "|%s,%s,%s,%s" % [r.id, r.name, r.state, r.ready]
 	if sig != _lobby_sig:
 		_lobby_sig = sig
-		_lobby_room.text = "Room %s" % room
+		_lobby_room.text = "Room %s" % room if room != "" else "Room (connected by codes)"
 		for c in _lobby_players.get_children():
 			c.queue_free()
 		_lobby_pings.clear()

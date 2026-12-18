@@ -56,6 +56,8 @@ end
 
 **Bots** are one function: `function game.bot(g, seat) return "draw", {} end`: an action name and its arguments. A bot may only do what a human could; it goes through the same checks.
 
+**A log of what happened** is one line in `cg.game` (`log = true`) plus `g:log("...")` calls where something notable happens; players read it from the game menu. See *Game log* in the README.
+
 ## 4. Run it
 
 ```

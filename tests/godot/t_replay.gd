@@ -30,7 +30,10 @@ func _ready() -> void:
 func _replay(path: String, vp: Vector2) -> void:
 	var tag := "%s @%dx%d" % [path.get_file(), int(vp.x), int(vp.y)]
 	GameEngine.active = true
-	GameEngine.local_seat = 1
+	# fixtures named *_seatN_* are the view of seat N; the others are seat 1's
+	var rx := RegEx.create_from_string("_seat(\\d)_")
+	var sm := rx.search(path.get_file())
+	GameEngine.local_seat = int(sm.get_string(1)) if sm != null else 1
 	GameEngine.queue.clear()
 	var batches = JSON.parse_string(FileAccess.get_file_as_string(path))
 	GameEngine.seat_count = 0          # the number of seats is whatever the recorded game had (its first "players" op)
@@ -49,6 +52,7 @@ func _replay(path: String, vp: Vector2) -> void:
 	view.force_viewport = vp
 	add_child(view)
 	var mism := 0
+	var hand_seen := false
 	var problems: Array = []
 	var checked := 0
 	var last_btn: Array = []
@@ -76,6 +80,8 @@ func _replay(path: String, vp: Vector2) -> void:
 			btn_bad += 1
 		checked += _visual_check(view, problems)
 		_layout_check(view, vp, problems)
+		if not hand_seen:
+			hand_seen = _my_hand_check(view, vp, tag)
 		if view.digest() != b.digest:
 			mism += 1
 			if mism <= 2:
@@ -98,6 +104,13 @@ func _replay(path: String, vp: Vector2) -> void:
 	_check(btn_bad == 0, "%s: the HUD buttons always match the host's (%d mismatches, %d non-empty states)" % [tag, btn_bad, btn_checks])
 	if path.contains("hearts_replay"):
 		_check(btn_checks > 0, "%s: the traffic contains script-defined buttons" % tag)
+	var wants_log := 0
+	for b in batches:
+		for o in b.ops:
+			if o.op == "log":
+				wants_log += 1
+	if wants_log > 0:
+		_check(view.has_log() and view._log.size() > 0, "%s: the game log was filled (%d entries of %d sent)" % [tag, view._log.size(), wants_log])
 	var wants_sound := 0
 	for b in batches:
 		for o in b.ops:
@@ -105,8 +118,32 @@ func _replay(path: String, vp: Vector2) -> void:
 				wants_sound += 1
 	if wants_sound > 0:
 		_check(Sfx.played.size() > 0, "%s: sound ops reached the player (%d in the traffic)" % [tag, wants_sound])
+	_check(hand_seen, "%s: my hand was on screen at some point and was placed correctly" % tag)
 	view.queue_free()
 	await get_tree().process_frame
+
+# wherever I sit, my own hand is at the bottom of MY screen, upright, and mine to play; other seats' hands are not drawn there.
+# Returns true once it has looked at a hand.
+func _my_hand_check(view, vp: Vector2, tag: String) -> bool:
+	for zn in view.zones:
+		var z = view.zones[zn]
+		var d: Dictionary = z.def
+		if int(d.get("owner", 0)) == GameEngine.local_seat and str(d.get("visible")) == "owner" and z.uids.size() >= 5:
+			var g: CardGroup = z.group
+			_check(view._rel(GameEngine.local_seat) == 0, "%s: my seat is at relative position 0" % tag)
+			_check(g.position.y > vp.y * 0.55 and absf(g.rotation) < 0.01, "%s: my hand (%s) is at the bottom, upright (y %d of %d, rot %.2f)" % [tag, zn, int(g.position.y), int(vp.y), g.rotation])
+			_check(view._may_touch(d, GameEngine.local_seat), "%s: my hand can be played" % tag)
+			var other_seen := false
+			for on in view.zones:
+				var od: Dictionary = view.zones[on].def
+				var ow := int(od.get("owner", 0))
+				if ow > 0 and ow != GameEngine.local_seat and str(od.get("visible")) == "owner":
+					other_seen = true
+					_check(not view._may_touch(od, ow), "%s: %s cannot be played by me" % [tag, on])
+					_check(view.zones[on].group.position.y < vp.y * 0.55 or view.zones[on].group.rotation != 0.0 or view._rel(ow) != 0, "%s: %s is not in my place" % [tag, on])
+			_check(other_seen, "%s: there were other hands to compare with" % tag)
+			return true
+	return false
 
 func _visual_check(view, problems: Array) -> int:
 	var checked := 0

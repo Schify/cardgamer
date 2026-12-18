@@ -20,6 +20,7 @@ func _ready() -> void:
 	await _menu_pages()
 	await _settings()
 	await _game_menu()
+	await _game_log()
 	print("RESULT: ", "ALL PASS" if _fails == 0 else "%d FAILED" % _fails)
 	get_tree().quit(_fails)
 
@@ -202,6 +203,51 @@ func _settings() -> void:
 	await get_tree().process_frame
 
 # the in-game menu: opens over a running match, fits every window size, host-only controls follow the role
+func _game_log() -> void:
+	var win := get_window()
+	var vm = load("res://scenes/match.tscn").instantiate()
+	add_child(vm)
+	await get_tree().process_frame
+	_check(not vm.has_log(), "log: a game without one has no log, and open_log does nothing")
+	vm.open_log()
+	_check(vm._log_open == null, "log: ... nothing opens")
+	vm._apply({"op": "logall", "entries": [{"id": 1, "text": "Round 1: pass left", "kind": "round", "by": 0, "stage": "deal"},
+		{"id": 2, "text": "Ann played the 2 of clubs", "kind": "play", "by": 1, "stage": "play"}]})
+	_check(vm.has_log() and vm._log.size() == 2, "log: a game that sends logall has one, with its entries")
+	vm.open_log()
+	await get_tree().process_frame
+	var lg: Control = vm._log_open.get_child(0)
+	_check(lg.shown == 2, "log: the panel lists the entries (%d)" % lg.shown)
+	vm.open_log()
+	_check(vm._log_open.get_child_count() == 1, "log: opening twice does not stack")
+	for i in 30:
+		vm._apply({"op": "log", "id": 3 + i, "text": "Bob played card %d" % i, "kind": "play", "by": 2, "stage": "play"})
+	vm._apply({"op": "log", "id": 99, "text": "Bob took the trick", "kind": "trick", "by": 2, "stage": "play"})
+	await get_tree().process_frame
+	await get_tree().process_frame
+	_check(lg.shown == 33 and vm._log.size() == 33, "log: entries arriving while it is open are added (%d)" % lg.shown)
+	lg._filter.select(lg._kinds.find("trick"))
+	lg._rebuild()
+	_check(lg.shown == 1, "log: the filter shows one kind (%d)" % lg.shown)
+	lg._filter.select(0)
+	lg._rebuild()
+	_check(lg.shown == 33, "log: and everything again")
+	for sz in [Vector2i(320, 480), Vector2i(844, 390)]:
+		win.size = sz
+		await get_tree().process_frame
+		await get_tree().process_frame
+		var vp: Vector2 = lg.get_viewport_rect().size
+		var r := Rect2(lg._panel.position, lg._panel.size)
+		_check(r.position.x >= -0.5 and r.position.y >= -0.5 and r.end.x <= vp.x + 0.5 and r.end.y <= vp.y + 0.5, "log: panel on screen at %dx%d" % [int(vp.x), int(vp.y)])
+	for i in 1100:
+		vm._apply({"op": "log", "id": 200 + i, "text": "x", "kind": "info", "by": 0, "stage": ""})
+	_check(vm._log.size() == vm.LOG_MAX, "log: the client keeps at most %d entries" % vm.LOG_MAX)
+	vm._apply({"op": "log", "text": 5, "kind": null})
+	_check(vm._log[-1].text == "5" and vm._log[-1].kind == "info", "log: odd entries do not break the view")
+	lg.close()
+	vm.queue_free()
+	await get_tree().process_frame
+
 func _game_menu() -> void:
 	var win := get_window()
 	var before := win.size
@@ -329,10 +375,33 @@ func _menu_pages() -> void:
 	menu._page = "home"
 	menu._apply(false)
 	_check(only.call("home"), "menu pages: back on home once the connection is gone")
+	# connecting without a server: pages, and the lobby for a manual host / joined player
+	menu._goto("online")
+	menu._goto("manual")
+	_check(only.call("manual") and menu.name_edit.visible, "manual: the choice page is reachable from Play online, with the name field")
+	menu._goto("manual_join")
+	_check(only.call("manual_join") and not menu._man_offer.editable and menu._man_reply_in.editable, "manual: joining shows my code (read-only) and a box for the reply")
+	menu._goto("home")
+	var was_manual: bool = Session.manual
+	Session.manual = true
+	RTCManager.is_host = true
+	menu._apply(false)
+	menu._refresh_lobby()
+	_check(only.call("lobby") and menu._man_box.visible and not menu._rejoin_copy.visible, "manual: a host without a server gets the lobby with the add-a-player box and no rejoin code")
+	_check(menu._lobby_room.text.contains("codes"), "manual: the lobby does not pretend there is a room code")
+	RTCManager.is_host = false
+	Session.connected = true
+	menu._apply(false)
+	menu._refresh_lobby()
+	_check(only.call("lobby") and not menu._man_box.visible, "manual: a joined player sees no host box")
+	Session.connected = false
+	Session.manual = was_manual
+	menu._page = "home"
+	menu._apply(false)
 	# every page fits every window size
 	for sz in [Vector2i(320, 480), Vector2i(390, 844), Vector2i(844, 390), Vector2i(1366, 768)]:
 		win.size = sz
-		for page in ["home", "bots", "online", "connecting"]:
+		for page in ["home", "bots", "online", "manual", "manual_join", "connecting"]:
 			if page == "connecting":
 				menu._connecting = true
 			else:

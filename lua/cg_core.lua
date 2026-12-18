@@ -64,6 +64,15 @@ end
 function Card:owner() return self.zone and self.zone.owner or 0 end
 
 cg.deck = {}
+-- cg.card_name(card) -> "the 7 of clubs", "the ace of spades" (standard cards; custom cards give their id or "a card")
+local RANK_WORDS = { [11] = "jack", [12] = "queen", [13] = "king", [14] = "ace", [1] = "ace" }
+function cg.card_name(c)
+	if type(c) ~= "table" then return "a card" end
+	if c.suit ~= nil and c.rank ~= nil then return ("the %s of %s"):format(RANK_WORDS[c.rank] or tostring(c.rank), tostring(c.suit)) end
+	if c.id ~= nil then return tostring(c.id) end
+	return "a card"
+end
+
 -- cg.deck.standard{ ranks = {2..14}, suits = {...}, copies = 1 } -> list of {suit, rank}
 function cg.deck.standard(o)
 	o = o or {}
@@ -449,7 +458,70 @@ function Game:pset(seat, key, value)
 	self:_emit({ op = "pvar", seat = seat, key = key, value = value })
 end
 
-function Game:announce(text) self:_emit({ op = "msg", text = tostring(text) }) end
+-- ---- game log (optional): cg.game{ log = true } or log = { keep = 300, announce = false }
+-- Players can open it from the game menu / Log button and read what happened. Entries are kept on the host (the last `keep`,
+-- default 400) and sent as they happen; a reconnecting player gets the ones they were allowed to see.
+--   g:log("Ann played the 7 of clubs")                       everybody
+--   g:log("You passed 3 cards", { seats = 2 })               only seat 2 (a number or a list of seats)
+--   g:log(text, { kind = "play", by = 3 })                   kind: a short label shown as a tag ("play", "score", "info"); by: the acting seat
+-- g:announce() is logged too (unless log.announce == false). Without `log` in cg.game these calls do nothing.
+local function log_cfg()
+	local c = def and def.log
+	if not c then return nil end
+	if c == true then return { keep = 400, announce = true } end
+	if type(c) ~= "table" then return nil end
+	local keep = tonumber(c.keep) or 400
+	return { keep = math.max(20, math.min(2000, math.floor(keep))), announce = c.announce ~= false }
+end
+
+local function clean_text(t, n)
+	t = tostring(t):gsub("[%c]", " ")
+	if #t > n then t = t:sub(1, n) end
+	return t
+end
+
+local function seat_set(self, v)
+	if v == nil then return nil end
+	local set, any = {}, false
+	if type(v) == "number" then v = { v } end
+	if type(v) ~= "table" then return nil end
+	for _, s in ipairs(v) do
+		if type(s) == "number" and self.players[s] then set[s] = true; any = true end
+	end
+	return any and set or false      -- false: addressed to nobody that exists
+end
+
+function Game:log(text, o)
+	local cfg = log_cfg()
+	if not cfg then return end
+	o = type(o) == "table" and o or {}
+	local to = seat_set(self, o.seats)
+	if to == false then return end
+	self.log_n = (self.log_n or 0) + 1
+	local e = { id = self.log_n, text = clean_text(text, 200), kind = clean_text(o.kind or "info", 16),
+		by = (type(o.by) == "number" and self.players[o.by]) and o.by or 0, stage = self.state or "", to = to }
+	self.log_list = self.log_list or {}
+	self.log_list[#self.log_list + 1] = e
+	if #self.log_list > cfg.keep then table.remove(self.log_list, 1) end
+	local op = { op = "log", id = e.id, text = e.text, kind = e.kind, by = e.by, stage = e.stage }
+	for s = 1, self.n do
+		if not to or to[s] then self:_emit_to(s, op) end
+	end
+end
+
+function Game:_log_for(seat)
+	local r = {}
+	for _, e in ipairs(self.log_list or {}) do
+		if not e.to or e.to[seat] then r[#r + 1] = { id = e.id, text = e.text, kind = e.kind, by = e.by, stage = e.stage } end
+	end
+	return r
+end
+
+function Game:announce(text)
+	self:_emit({ op = "msg", text = tostring(text) })
+	local cfg = log_cfg()
+	if cfg and cfg.announce then self:log(text, { kind = "msg" }) end
+end
 -- g:sound("name" [, { seat = 2 | seats = {1,3}, volume = 0..1 }])
 -- A short notification sound from the game's asset packs (see packs/README.md). Fire and forget: it is not part of
 -- the game state, is not replayed on reconnect, and clients may mute it. Unknown names are silently ignored by clients.
@@ -972,6 +1044,7 @@ end
 
 function Game:_snapshot(seat)
 	local ops = { { op = "reset" }, { op = "players", players = self:_players_info() } }
+	if log_cfg() then ops[#ops + 1] = { op = "logall", entries = self:_log_for(seat) } end
 	if self.layout then ops[#ops + 1] = { op = "layout", profiles = self.layout } end
 	for _, z in ipairs(self.zone_order) do ops[#ops + 1] = self:_zone_op(z, z.opts) end
 	for _, z in ipairs(self.zone_order) do
@@ -1081,6 +1154,7 @@ function api.start(d)
 		G.out[i] = {}
 	end
 	G:_emit({ op = "players", players = G:_players_info() })
+	if log_cfg() then G:_emit({ op = "logall", entries = {} }) end    -- tells the clients that this game has a log
 	if def.layout then G:set_layout(def.layout) end
 	if def.setup then G:_call(def.setup, G) end
 	if not G.crashed then G:go(def.start); G:_settle() end

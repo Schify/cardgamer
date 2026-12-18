@@ -83,6 +83,8 @@ func _process(delta: float) -> void:
 func _apply(o: Dictionary) -> void:
 	match o.op:
 		"reset": _op_reset()
+		"logall": _log = o.entries; _log_on = true; _log_cap()
+		"log": _op_log(o)
 		"players": players = o.players; _refresh_scores(); _rebuild_panels()
 		"pinfo": _op_pinfo(o); _panels_dirty = true
 		"zone": _op_zone(o)
@@ -105,6 +107,42 @@ func _apply(o: Dictionary) -> void:
 		"pause": _wait = maxf(_wait, float(o.t))
 		"end": _op_end(o)
 		"_digest": _check_digest(str(o.d))
+
+# ---- the game log (only games with log = true in Lua have one)
+signal log_added(entry: Dictionary)
+var _log: Array = []
+var _log_on := false
+const LOG_MAX := 1000
+
+func _log_cap() -> void:
+	while _log.size() > LOG_MAX:
+		_log.pop_front()
+
+func _op_log(o: Dictionary) -> void:
+	_log_on = true
+	var e := {"id": int(o.get("id", 0)), "text": str(o.get("text", "")), "kind": str(o.get("kind", "info")),
+		"by": int(o.get("by", 0)), "stage": str(o.get("stage", ""))}
+	if o.get("kind") == null:
+		e.kind = "info"
+	_log.append(e)
+	_log_cap()
+	log_added.emit(e)
+
+func has_log() -> bool:
+	return _log_on
+
+var _log_open: Node = null
+func open_log() -> void:
+	if not _log_on or (_log_open != null and is_instance_valid(_log_open)):
+		return
+	var layer := CanvasLayer.new()
+	layer.layer = 31
+	add_child(layer)
+	var g: Control = load("res://scenes/game_log.gd").new()
+	g.view = self
+	g.closed.connect(layer.queue_free)
+	layer.add_child(g)
+	_log_open = layer
 
 func _player(seat: int) -> Dictionary:
 	return players[seat - 1] if seat >= 1 and seat <= players.size() else {}
@@ -641,6 +679,10 @@ func open_menu() -> void:
 	_menu_open = layer
 
 func _unhandled_input(e: InputEvent) -> void:
+	if e is InputEventKey and e.pressed and not e.echo and e.keycode == KEY_L and _log_on:
+		open_log()
+		get_viewport().set_input_as_handled()
+		return
 	if e.is_action_pressed("ui_cancel"):
 		open_menu()
 		get_viewport().set_input_as_handled()

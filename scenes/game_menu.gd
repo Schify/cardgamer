@@ -94,8 +94,16 @@ func _build() -> void:
 	title.add_theme_font_size_override("font_size", 22)
 	_col.add_child(title)
 	_btn("Resume", close)
+	if view != null and view.has_log():
+		_btn("Game log (L)", func():
+			close()
+			view.open_log())
 
 	_header("Players")
+	var you := Label.new()
+	you.text = "You are seat %d of %d" % [GameEngine.local_seat, GameEngine.seat_count]
+	you.modulate = Color(1, 1, 1, 0.55)
+	_col.add_child(you)
 	for p in GameEngine.roster():
 		var row := HBoxContainer.new()
 		var tag := ""

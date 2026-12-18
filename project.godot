@@ -29,6 +29,10 @@ UI="*res://autoload/UI.gd"
 AssetStore="*res://autoload/AssetStore.gd"
 Sfx="*res://autoload/Sfx.gd"
 
+[display]
+
+window/handheld/orientation=6
+
 [editor]
 
 version_control/plugin_name="GitPlugin"
@@ -36,9 +40,12 @@ version_control/autoload_on_startup=true
 
 [editor_plugins]
 
-enabled=PackedStringArray("res://addons/gd-plug-ui/plugin.cfg")
+enabled=PackedStringArray()
 
 [rendering]
 
+textures/canvas_textures/default_texture_filter=2
 renderer/rendering_method="gl_compatibility"
 renderer/rendering_method.mobile="gl_compatibility"
+textures/vram_compression/import_etc2_astc=true
+anti_aliasing/quality/msaa_2d=1

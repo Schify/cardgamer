@@ -26,6 +26,10 @@ var room_code := ""
 var hosting_room := ""                 # the room code while we are the host (set when the bridge created it)
 var retry_base := 2.0
 var connected := false                 # linked to the host right now (client side)
+var turn_url := ""                     # optional relay server (TURN) for strict networks: "turn:host:3478" (or turns:)
+var turn_user := ""
+var turn_pass := ""
+var manual := false                    # connected by copy/paste codes instead of the bridge: no automatic rejoin
 var auto_rejoin := false               # set when the page URL carried a rejoin link
 
 var _room_time := 0.0
@@ -51,6 +55,32 @@ func has_room() -> bool:
 
 func rejoin_code() -> String:
 	return "" if room_code == "" else room_code + SEP + token
+
+# Only turn:/turns: addresses are accepted (the URL is handed to the WebRTC library). Returns "" or what is wrong.
+static func check_turn_url(u: String) -> String:
+	u = u.strip_edges()
+	if u == "":
+		return ""
+	if u.length() > 200 or not (u.begins_with("turn:") or u.begins_with("turns:")) or u.contains(" "):
+		return "A relay address looks like turn:example.com:3478"
+	return ""
+
+func set_turn(url: String, user: String, pw: String) -> String:
+	var err := check_turn_url(url)
+	if err != "":
+		return err
+	turn_url = url.strip_edges()
+	turn_user = user.strip_edges().left(128)
+	turn_pass = pw.left(256)
+	_save()
+	_apply_turn()
+	return ""
+
+func _apply_turn() -> void:
+	if turn_url != "":
+		RTCManager.configure_turn([turn_url], turn_user, turn_pass)
+	else:
+		RTCManager.ice_servers = [{"urls": ["stun:stun.l.google.com:19302"]}]
 
 func set_player_name(n: String) -> void:
 	player_name = n.strip_edges().left(24)
@@ -101,9 +131,27 @@ func stop(reason: String) -> void:
 	_want = false
 	status.emit(reason, true)
 
+# No server: the menu runs the copy/paste exchange (RTCManager.manual_*). We only note that this is the mode,
+# so the lobby opens when the link comes up and a lost link is not retried (a new code exchange is needed).
+func begin_manual_host() -> void:
+	manual = true
+	hosting_room = ""
+	room_code = ""
+	_save()
+
+func begin_manual_client() -> void:
+	manual = true
+	_want = true
+	_retry_first = false
+	_ever_connected = false
+	connected = false
+	room_code = ""
+	_save()
+
 # The player left on purpose: forget the room so nothing tries to bring them back.
 func forget() -> void:
 	_want = false
+	manual = false
 	hosting_room = ""
 	connected = false
 	room_code = ""
@@ -163,7 +211,11 @@ func _on_peer_up(id: int) -> void:
 func _on_peer_down(id: int) -> void:
 	if id == 1 and _want and connected and not RTCManager.is_host:
 		connected = false
-		_schedule_retry("connection lost")
+		if manual:
+			_want = false
+			status.emit("Connection lost. Exchange new codes with the host to come back.", true)
+		else:
+			_schedule_retry("connection lost")
 
 func _on_coord_failed(reason: String) -> void:
 	if _want and not connected:
@@ -181,6 +233,10 @@ func _load() -> void:
 		player_name = "Player %d" % (100 + randi() % 900)
 	bridge_url = str(cfg.get_value("room", "url", ""))
 	room_code = str(cfg.get_value("room", "code", ""))
+	turn_url = str(cfg.get_value("turn", "url", ""))
+	turn_user = str(cfg.get_value("turn", "user", ""))
+	turn_pass = str(cfg.get_value("turn", "pass", ""))
+	_apply_turn()
 	_room_time = float(cfg.get_value("room", "time", 0.0))
 	_save()
 
@@ -190,6 +246,9 @@ func _save() -> void:
 	cfg.set_value("id", "name", player_name)
 	cfg.set_value("room", "url", bridge_url)
 	cfg.set_value("room", "code", room_code)
+	cfg.set_value("turn", "url", turn_url)
+	cfg.set_value("turn", "user", turn_user)
+	cfg.set_value("turn", "pass", turn_pass)
 	cfg.set_value("room", "time", _room_time)
 	cfg.save(PATH)
 

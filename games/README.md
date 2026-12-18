@@ -297,6 +297,26 @@ g:remove_button("pass");  g:clear_buttons()
 * The older `g:expect(seat, { buttons = {"pass", "draw"} })` list still works: one enabled button per name, calling that action.
 * Bots never press buttons: they call the actions directly from `game.bot`.
 
+## Game log (optional)
+
+Switch it on in `cg.game` and players can read what happened: *Game menu > Game log* (or the `L` key), oldest first, with a filter by kind.
+The host keeps the last 400 entries (`log = { keep = 1000 }` for more, at most 2000), sends entries as they happen and gives a reconnecting player everything they may see.
+
+```lua
+local game = cg.game{ id = "hearts", ..., log = true }          -- or log = { keep = 800, announce = false }
+
+g:log("Ann played " .. cg.card_name(card), { kind = "play", by = seat })     -- everybody
+g:log("You passed " .. names, { kind = "pass", seats = seat })              -- only that seat (a number or a list of seats)
+g:log("Round 2: pass right", { kind = "round" })                           -- kind "round" is drawn as a heading
+```
+
+* Without `log` in `cg.game` all of this does nothing, so a script can call `g:log` freely.
+* `g:announce(text)` is logged too (as kind `msg`) unless `announce = false`.
+* An entry is plain text (cut at 200 characters, control characters replaced). `kind` is a short label (16 characters) shown next to it and in the filter; `by` is the acting seat.
+* Private entries (`seats`) are sent to those seats only: never put a secret in a public entry.
+* `cg.card_name(card)` gives "the 7 of clubs" / "the ace of spades" for standard cards and the card's `id` for custom ones.
+* The log is not part of the game state: it is not replayed in tests' digests and survives only as long as the match.
+
 ## In-game menu (players and host)
 
 The **Menu** button (top right) or Esc opens it over the table; the game keeps running behind it.

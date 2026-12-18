@@ -154,16 +154,28 @@ func start_match(want_id: String, want_seats := 0, want_options := {}) -> String
 	var info := {"n": n, "names": names, "seat_of_peer": seat_of_peer, "packs": AssetStore.describe(pack_ids)}
 	_info = info
 	_begin(info)
-	if not peers.is_empty():
-		_begin_remote.rpc(info)
+	for peer in peers:
+		_begin_remote.rpc_id(peer, _info_for(peer))
 	_dispatch(_call("start", {"players": players, "seed": randi(), "options": options}))
 	return ""
+
+# What one player is told when a match starts: the match, and which seat is THEIRS. The host says it outright;
+# a client never works it out from its own connection id (which can differ from the id the host knows it by).
+func _info_for(peer: int) -> Dictionary:
+	var d := _info.duplicate()
+	d["seat"] = int(_info.seat_of_peer.get(peer, 0))
+	return d
 
 func _begin(info: Dictionary) -> void:
 	active = true
 	seat_count = int(info.n)
 	seat_names = info.names
-	local_seat = int(info.seat_of_peer.get(multiplayer.get_unique_id(), 0))
+	local_seat = int(info.seat) if info.has("seat") else int(info.seat_of_peer.get(multiplayer.get_unique_id(), 0))
+	print("[match] seat %d of %d (connection id %d)" % [local_seat, seat_count, multiplayer.get_unique_id() if multiplayer.multiplayer_peer != null else 0])
+	if local_seat < 1 or local_seat > seat_count:
+		push_error("no seat for this player in the match info")
+		_back_to_menu.call_deferred("The host did not give you a seat. Join the room again.")
+		return
 	_sync_packs(info.get("packs", []))
 	queue.clear()
 	view = null
@@ -473,7 +485,7 @@ func _rebind(peer: int, seat: int) -> void:
 	_seat_peer[seat] = peer
 	_info.seat_of_peer[peer] = seat
 	_grace.erase(seat)
-	_begin_remote.rpc_id(peer, _info)
+	_begin_remote.rpc_id(peer, _info_for(peer))
 	_dispatch(_call("event", {"name": "reconnect", "seat": seat}))
 	_dispatch(_call("view", {"seat": seat}))
 
