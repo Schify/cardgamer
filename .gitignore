@@ -12,3 +12,5 @@ addons/godot-git-plugin/**
 addons/lua-gdextension/build/**
 addons/webrtc_native/lib/**
 build/**
+bridge-rs/target/**
+bridge-rs/target/**

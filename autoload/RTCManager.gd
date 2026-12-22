@@ -97,11 +97,62 @@ const COORD_CONNECT_TIMEOUT_SEC := 6.0
 var _coord_room_code := ""
 
 
+var _user_ice: Array = []    # relay entered by the player in the menu
+var _bridge_ice: Array = []  # relay handed out by the signaling bridge (short-lived credentials)
+
+
 func configure_turn(urls: Array, username: String, credential: String) -> void:
-	ice_servers = [
-		{"urls": ["stun:stun.l.google.com:19302"]},
-		{"urls": urls, "username": username, "credential": credential},
-	]
+	_user_ice = [{"urls": urls, "username": username, "credential": credential}]
+	_rebuild_ice()
+
+
+func _rebuild_ice() -> void:
+	ice_servers = [{"urls": ["stun:stun.l.google.com:19302"]}]
+	ice_servers.append_array(_user_ice)
+	ice_servers.append_array(_bridge_ice)
+
+
+# The bridge may hand out STUN/TURN servers. They come from the network, so they are
+# filtered: only stun:/stuns:/turn:/turns: URLs, bounded sizes, at most 4 entries.
+static func sanitize_ice_servers(raw) -> Array:
+	var out: Array = []
+	if not (raw is Array):
+		return out
+	for e in raw:
+		if out.size() >= 4:
+			break
+		if not (e is Dictionary):
+			continue
+		var urls: Array = []
+		var u = e.get("urls", [])
+		if u is String:
+			u = [u]
+		if not (u is Array):
+			continue
+		for one in u:
+			if urls.size() >= 6:
+				break
+			if one is String and one.length() <= 200:
+				for pre in ["stun:", "stuns:", "turn:", "turns:"]:
+					if one.begins_with(pre):
+						urls.append(one)
+						break
+		if urls.is_empty():
+			continue
+		var entry := {"urls": urls}
+		var uname = e.get("username", "")
+		var cred = e.get("credential", "")
+		if uname is String and cred is String and uname.length() <= 200 and cred.length() <= 200 and uname != "":
+			entry["username"] = uname
+			entry["credential"] = cred
+		out.append(entry)
+	return out
+
+
+func _take_bridge_ice(data: Dictionary) -> void:
+	if data.has("ice_servers"):
+		_bridge_ice = sanitize_ice_servers(data["ice_servers"])
+		_rebuild_ice()
 
 
 # Tear everything down so start_as_client()/start_as_host() can be called again
@@ -201,14 +252,17 @@ func _coord_send(data: Dictionary) -> void:
 func _handle_coord_message(data: Dictionary) -> void:
 	match data.get("type", ""):
 		"room_created":
+			_take_bridge_ice(data)
 			room_created.emit(data.get("room", ""))
 			signaling_status.emit("Room ready. Share the code with players.")
 		"peer_join":
 			# A client joined the bridge's room; host starts the handshake
 			# by waiting for that client's offer (client is the initiator).
+			_take_bridge_ice(data)
 			var cid = int(data.get("client_id", 0))
 			signaling_status.emit("Player connecting (id %d)..." % cid)
 		"room_joined":
+			_take_bridge_ice(data)
 			var cid = int(data.get("client_id", 0))
 			_finalize_client_id(cid)
 			joined_room.emit(cid)
