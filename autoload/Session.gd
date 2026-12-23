@@ -43,6 +43,7 @@ var _retry_pending := false
 func _ready() -> void:
 	_load()
 	_read_url_hash()
+	_read_invite_query()
 	RTCManager.peer_connected.connect(_on_peer_up)
 	RTCManager.peer_disconnected.connect(_on_peer_down)
 	RTCManager.coordination_failed.connect(_on_coord_failed)
@@ -260,6 +261,143 @@ func _persist() -> void:      # called once the bridge confirmed we are in the r
 func _new_token() -> String:
 	var bytes := Crypto.new().generate_random_bytes(16)
 	return bytes.hex_encode() if bytes.size() == 16 else "%08x%08x%08x%08x" % [randi(), randi(), randi(), randi()]
+
+# ---------- invitation links (web): https://page/?room=ABC234&server=wss%3A%2F%2Fbridge.example ----------
+# The query comes from whoever made the link, so it is untrusted: the room must look like a room code and the
+# server must be ws:// or wss://. The menu shows both and still waits for the player to press Join.
+const INVITE_ALPHABET := "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
+
+static func parse_invite_query(query: String) -> Dictionary:
+	var out := {}
+	var q := query.trim_prefix("?")
+	if q.length() > 800:
+		return out
+	for part in q.split("&", false):
+		var kv := part.split("=", true, 1)
+		if kv.size() != 2:
+			continue
+		var key := kv[0].uri_decode()
+		var val := kv[1].uri_decode().strip_edges()
+		if key == "j":                       # current form: one opaque token, see encode_invite
+			var d := decode_invite(val)
+			if not d.is_empty():
+				return d
+		elif key == "room":                  # older readable form, still accepted
+			val = val.to_upper()
+			if is_room_code(val):
+				out["room"] = val
+		elif key == "server":
+			if is_ws_url(val):
+				out["server"] = val
+	if not out.has("room"):
+		return {}
+	return out
+
+static func is_room_code(v: String) -> bool:
+	return v.length() == 6 and _all_in(v, INVITE_ALPHABET)
+
+static func is_ws_url(v: String) -> bool:
+	return v.length() > 8 and v.length() <= 200 and (v.begins_with("wss://") or v.begins_with("ws://")) and not v.contains(" ")
+
+# The room and (when it is not the standard one) the server travel as one opaque token. This only keeps the link
+# short and tidy; it is not a secret, anyone can decode it.
+static func encode_invite(room: String, server := "") -> String:
+	var raw := room + ("|" + server if server != "" else "")
+	return Marshalls.utf8_to_base64(raw).replace("+", "-").replace("/", "_").replace("=", "")
+
+static func decode_invite(token: String) -> Dictionary:
+	if token.length() < 8 or token.length() > 400:
+		return {}
+	var b := token.replace("-", "+").replace("_", "/")
+	while b.length() % 4 != 0:
+		b += "="
+	var raw := Marshalls.base64_to_utf8(b)
+	var parts := raw.split("|", true, 1)
+	var room := parts[0].to_upper()
+	if not is_room_code(room):
+		return {}
+	var out := {"room": room}
+	if parts.size() == 2:
+		if not is_ws_url(parts[1]):
+			return {}
+		out["server"] = parts[1]
+	return out
+
+# What a player typed as the server address, made usable: "bridge.example.com" becomes wss://bridge.example.com,
+# http(s):// becomes ws(s)://, local network names and addresses get plain ws://. "" when it cannot be an address.
+static func normalize_server_url(text: String) -> String:
+	var t := text.strip_edges()
+	if t == "" or t.length() > 200 or t.contains(" "):
+		return ""
+	if t.begins_with("https://"):
+		t = "wss://" + t.trim_prefix("https://")
+	elif t.begins_with("http://"):
+		t = "ws://" + t.trim_prefix("http://")
+	elif not t.contains("://"):
+		t = ("ws://" if _is_local_host(t) else "wss://") + t
+	# a public host on the normal web port: plain ws:// would only meet the http-to-https redirect (a 308 the
+	# game cannot follow), so use wss://. An explicit other port, such as ws://example.com:8080, is kept.
+	if t.begins_with("ws://") and not _is_local_host(t.trim_prefix("ws://")):
+		var hostport := t.trim_prefix("ws://").get_slice("/", 0)
+		if not hostport.contains(":") or hostport.ends_with(":80"):
+			t = "wss://" + t.trim_prefix("ws://").replace(":80/", "/").trim_suffix(":80")
+	return t if is_ws_url(t) else ""
+
+static func _is_local_host(t: String) -> bool:
+	var host := t.get_slice("/", 0).get_slice(":", 0).to_lower()
+	if host == "localhost" or host.ends_with(".local") or host.ends_with(".lan") or host.begins_with("127.") or host.begins_with("10.") or host.begins_with("192.168."):
+		return true
+	if host.begins_with("172."):
+		var n := host.get_slice(".", 1).to_int()
+		return n >= 16 and n <= 31
+	return false
+
+# The web build assumes the bridge lives at bridge.<the game's own host>; Caddy decides the port.
+# "" when the host is not a real domain name (localhost, an IP address): the menu then uses its own default.
+static func default_bridge_for_host(host: String) -> String:
+	var h := host.strip_edges().to_lower()
+	if h.begins_with("www."):
+		h = h.trim_prefix("www.")
+	if h == "" or h.length() > 150 or not h.contains(".") or h.contains(":") or h.ends_with(".local") or h == "localhost":
+		return ""
+	if _all_in(h, "0123456789."):
+		return ""
+	if h.begins_with("bridge."):
+		return "wss://" + h
+	return "wss://bridge." + h
+
+func default_bridge() -> String:
+	if not OS.has_feature("web"):
+		return ""
+	var h = JavaScriptBridge.eval("location.hostname")
+	return default_bridge_for_host(String(h)) if h is String else ""
+
+static func _all_in(text: String, alphabet: String) -> bool:
+	for ch in text:
+		if not alphabet.contains(ch):
+			return false
+	return true
+
+# base = the page address without query or fragment. The server is left out when it is the standard one.
+static func make_invite_link(base: String, room: String, server := "") -> String:
+	return base.get_slice("?", 0).get_slice("#", 0) + "?j=" + encode_invite(room, server)
+
+var invite: Dictionary = {}   # {room, server} when the page was opened with an invitation link
+
+func page_base_url() -> String:
+	if not OS.has_feature("web"):
+		return ""
+	var u = JavaScriptBridge.eval("location.origin + location.pathname")
+	return String(u) if u is String else ""
+
+func _read_invite_query() -> void:
+	if not OS.has_feature("web") or auto_rejoin:
+		return
+	var q = JavaScriptBridge.eval("window.location.search")
+	invite = parse_invite_query(String(q)) if q is String else {}
+	if not invite.is_empty():
+		# drop the query so a refresh does not offer the same invitation again
+		JavaScriptBridge.eval("history.replaceState(null, '', location.pathname + location.hash)")
 
 # ---------- web: keep the rejoin link in the page URL ----------
 func _read_url_hash() -> void:

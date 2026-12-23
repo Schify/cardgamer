@@ -93,3 +93,6 @@ The status line at the top of the menu now shows the progress of a link (`Link: 
 * `display/window/handheld/orientation` is set to *Sensor* in `project.godot`, so the game follows the phone's rotation (the default is landscape only).
   If your export preset overrides it, check *Screen > Orientation* there.
 * The UI re-lays itself out on every rotation (`UI` autoload + table view); notches and rounded corners are kept clear (`UI.safe_margins`).
+
+## Rust version
+`../bridge-rs` is the same bridge as a single small binary, with optional TURN credential hand-out and an audit guide (`AUDIT.md`). Prefer it on a Raspberry Pi.

@@ -11,6 +11,11 @@ fn env(name: &str) -> Option<String> {
     std::env::var(name).ok().filter(|s| !s.trim().is_empty())
 }
 
+/// on/off settings: only the first word counts, so `LOG=1   a comment` still means on
+fn flag(name: &str) -> bool {
+    matches!(env(name).as_deref().and_then(|v| v.split_whitespace().next()), Some("1" | "true" | "yes" | "on"))
+}
+
 fn num<T: std::str::FromStr>(name: &str, default: T) -> T {
     match env(name) {
         None => default,
@@ -24,7 +29,8 @@ fn num<T: std::str::FromStr>(name: &str, default: T) -> T {
 fn load() -> (Config, SocketAddr) {
     let mut cfg = Config::default();
     cfg.allowed_origins = env("ALLOWED_ORIGINS").map(|s| s.split(',').map(|o| o.trim().to_owned()).filter(|o| !o.is_empty()).collect()).unwrap_or_default();
-    cfg.trust_proxy = matches!(env("TRUST_PROXY").as_deref(), Some("1" | "true" | "yes"));
+    cfg.trust_proxy = flag("TRUST_PROXY");
+    cfg.log = flag("LOG");
     cfg.max_rooms = num("MAX_ROOMS", cfg.max_rooms);
     cfg.max_conns_per_ip = num("MAX_CONNS_PER_IP", cfg.max_conns_per_ip);
     cfg.room_max_age = Duration::from_secs(num::<u64>("ROOM_MAX_AGE_HOURS", 12) * 3600);

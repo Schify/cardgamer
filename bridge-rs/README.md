@@ -18,6 +18,7 @@ the sender id is assigned by the bridge, never taken from the message.
 | `TRUST_PROXY` | off | `1` when behind Caddy: the *last* `X-Forwarded-For` entry is the client address |
 | `ALLOWED_ORIGINS` | any | comma list; connections without a matching `Origin` are refused (affects web exports; native apps send none, so leave it unset unless you only serve the web build) |
 | `MAX_ROOMS`, `MAX_CONNS_PER_IP`, `ROOM_MAX_AGE_HOURS` | 500, 10, 12 | |
+| `LOG` | off | `1` logs one line per connection, room, join and relayed handshake message (no contents) |
 | `TURN_URLS` | off | e.g. `stun:turn.example.com:3478,turn:turn.example.com:3478?transport=udp` |
 | `TURN_SECRET` | | same value as coturn's `static-auth-secret` (min 16 chars) |
 | `TURN_TTL_SECONDS` | 21600 | credential lifetime |

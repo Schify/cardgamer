@@ -64,6 +64,8 @@ pub struct Config {
     pub msg_burst: f64,
     pub msg_per_sec: f64,
     pub turn: Option<Turn>,
+    /// one line per connect / room / join / relayed signal / refusal (never message contents)
+    pub log: bool,
 }
 
 impl Default for Config {
@@ -86,6 +88,7 @@ impl Default for Config {
             msg_burst: 40.0,
             msg_per_sec: 10.0,
             turn: None,
+            log: false,
         }
     }
 }
@@ -114,6 +117,11 @@ pub struct Candidate {
     pub name: String,
 }
 
+/// A JSON number that is a whole number, whether it was written `1` or `1.0` (some clients write every number as a float).
+fn whole(v: &Value) -> Option<u64> {
+    v.as_u64().or_else(|| v.as_f64().filter(|f| f.fract() == 0.0 && *f >= 0.0 && *f < 1e15).map(|f| f as u64))
+}
+
 /// Parse one text frame. The error string is what the client is told.
 pub fn parse_client_message(text: &str, cfg: &Config) -> Result<ClientMsg, &'static str> {
     let v: Value = serde_json::from_str(text).map_err(|_| "bad json")?;
@@ -131,7 +139,7 @@ pub fn parse_client_message(text: &str, cfg: &Config) -> Result<ClientMsg, &'sta
         "signal" => {
             let payload = clean_payload(obj.get("payload").ok_or("bad signal")?, cfg).ok_or("bad signal")?;
             // a target that is not a whole number is kept as None: the caller says "bad target"
-            let target = obj.get("target").and_then(Value::as_u64);
+            let target = obj.get("target").and_then(whole);
             Ok(ClientMsg::Signal { target, payload })
         }
         _ => Err("unknown message"),
@@ -161,7 +169,7 @@ pub fn clean_payload(p: &Value, cfg: &Config) -> Option<Payload> {
                 let c = c.as_object()?;
                 let name = c.get("name")?.as_str()?;
                 let media = c.get("media")?.as_str()?;
-                let index = c.get("index")?.as_u64()?;
+                let index = whole(c.get("index")?)?;
                 if name.chars().count() > 400 || media.chars().count() > 64 || index > 64 {
                     return None;
                 }
@@ -171,6 +179,22 @@ pub fn clean_payload(p: &Value, cfg: &Config) -> Option<Payload> {
         Some(_) => return None,
     }
     Some(Payload { kind, sdp: sdp.to_owned(), candidates })
+}
+
+/// For the log only: why a signal frame was refused, in numbers (never its contents).
+pub fn describe_signal(text: &str) -> String {
+    let v: Value = match serde_json::from_str(text) {
+        Ok(v) => v,
+        Err(_) => return "not json".into(),
+    };
+    let p = &v["payload"];
+    format!(
+        "frame {} bytes, payload type {:?}, sdp {} chars, candidates {}",
+        text.len(),
+        p["type"].as_str().unwrap_or("?"),
+        p["sdp"].as_str().map(|s| s.chars().count()).unwrap_or(0),
+        p["candidates"].as_array().map(|a| a.len().to_string()).unwrap_or_else(|| "none".into())
+    )
 }
 
 fn payload_json(p: &Payload) -> Value {
@@ -206,6 +230,12 @@ pub fn ice_servers(turn: &Option<Turn>, now_unix: u64) -> Option<Value> {
         list.push(json!({"urls": relay, "username": username, "credential": credential}));
     }
     Some(Value::Array(list))
+}
+
+fn note(cfg: &Config, line: std::fmt::Arguments) {
+    if cfg.log {
+        eprintln!("{} {}", unix_now(), line);
+    }
 }
 
 fn unix_now() -> u64 {
@@ -334,6 +364,7 @@ fn handle(shared: &Shared, conn: u64, ip: IpAddr, role: &mut Role, msg: ClientMs
                 code = new_code();
             }
             st.rooms.insert(code.clone(), Room { host: conn, clients: BTreeMap::new(), next_id: 2, created: now });
+            note(cfg, format_args!("conn {conn} {ip}: room {code} created"));
             *role = Role::Host(code.clone());
             let mut reply = json!({"type": "room_created", "room": code});
             if let Some(i) = ice {
@@ -353,6 +384,7 @@ fn handle(shared: &Shared, conn: u64, ip: IpAddr, role: &mut Role, msg: ClientMs
             }
             let (host, id) = match st.rooms.get_mut(&room) {
                 None => {
+                    note(cfg, format_args!("conn {conn} {ip}: join refused, no room {room:?}"));
                     st.error(conn, "no such room");
                     return Verdict::Close(1008, "no such room");
                 }
@@ -367,6 +399,7 @@ fn handle(shared: &Shared, conn: u64, ip: IpAddr, role: &mut Role, msg: ClientMs
                     (r.host, id)
                 }
             };
+            note(cfg, format_args!("conn {conn} {ip}: joined room {room} as player {id}"));
             *role = Role::Client(room, id);
             let mut joined = json!({"type": "room_joined", "client_id": id});
             let mut peer = json!({"type": "peer_join", "client_id": id});
@@ -402,7 +435,10 @@ fn handle(shared: &Shared, conn: u64, ip: IpAddr, role: &mut Role, msg: ClientMs
                 (Role::None, _) => None,
             };
             match dest {
-                Some((to, v)) => st.text(to, v),
+                Some((to, v)) => {
+                    note(cfg, format_args!("conn {conn}: relayed {} ({} candidates) in room {code}, {} -> {}", payload.kind, payload.candidates.len(), role_id(role), if matches!(role, Role::Client(..)) { "host".to_string() } else { target.map(|t| t.to_string()).unwrap_or_default() }));
+                    st.text(to, v)
+                }
                 None => st.error(conn, if matches!(role, Role::Client(..)) { "bad target" } else { "no such player" }),
             }
         }
@@ -427,6 +463,7 @@ impl IpState {
 }
 
 fn leave(shared: &Shared, conn: u64, ip: IpAddr, role: &Role) {
+    note(&shared.cfg, format_args!("conn {conn} {ip}: closed ({})", match role { Role::None => "no room".to_string(), Role::Host(c) => format!("host of {c}"), Role::Client(c, id) => format!("player {id} of {c}") }));
     let mut st = shared.lock();
     st.conns.remove(&conn);
     if let Some(s) = st.ips.get_mut(&ip) {
@@ -494,12 +531,14 @@ async fn serve_connection(shared: Arc<Shared>, stream: TcpStream, peer: SocketAd
         let origin_ok = cb_shared.cfg.allowed_origins.is_empty()
             || req.headers().get("origin").and_then(|v| v.to_str().ok()).map(|o| cb_shared.cfg.allowed_origins.iter().any(|a| a == o)).unwrap_or(false);
         if !origin_ok {
+            note(&cb_shared.cfg, format_args!("{peer}: refused, origin {:?} not allowed", req.headers().get("origin")));
             return Err(reject(StatusCode::FORBIDDEN));
         }
         let ip = client_ip(req, peer, cb_shared.cfg.trust_proxy);
         let mut st = cb_shared.lock();
         let entry = st.ips.entry(ip).or_default();
         if entry.conns >= cb_shared.cfg.max_conns_per_ip {
+            note(&cb_shared.cfg, format_args!("{ip}: refused, too many connections"));
             return Err(reject(StatusCode::TOO_MANY_REQUESTS));
         }
         entry.conns += 1;
@@ -524,6 +563,7 @@ async fn serve_connection(shared: Arc<Shared>, stream: TcpStream, peer: SocketAd
         Some(ip) => ip,
         None => return,
     };
+    note(&cfg, format_args!("{ip}: websocket connected"));
 
     let (tx, mut rx) = mpsc::channel::<Out>(64);
     let conn = {
@@ -557,6 +597,7 @@ async fn serve_connection(shared: Arc<Shared>, stream: TcpStream, peer: SocketAd
                         tokens -= 1.0;
                         match parse_client_message(t.as_str(), &cfg) {
                             Err(why) => {
+                                note(&cfg, format_args!("conn {conn} {ip}: refused a message ({why}): {}", describe_signal(t.as_str())));
                                 let fatal = why != "bad signal"; // a bad payload is the sender's mistake; anything else is not a client of ours
                                 let _ = sink.send(Message::text(json!({"type": "error", "message": why}).to_string())).await;
                                 if fatal { close(&mut sink, 1008, why).await; break; }

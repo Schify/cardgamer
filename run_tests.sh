@@ -2,7 +2,7 @@
 # Runs every test.   ./run_tests.sh            all suites
 #                    ./run_tests.sh lua        only the Lua suites
 #                    ./run_tests.sh godot      only the Godot suites
-#                    ./run_tests.sh bridge     only the signaling bridge (needs node + npm)
+#                    ./run_tests.sh bridge     only the signaling bridges (node + npm, and cargo for bridge-rs)
 # Environment: LUA=<lua binary>   GODOT=<godot 4.4+ binary>
 # Without a `lua` binary the Lua suites fall back to python + lupa (pip install lupa).
 set -u
@@ -44,11 +44,18 @@ run_bridge() {
 	(cd bridge && { [ -d node_modules ] || npm ci --no-audit --no-fund >/dev/null; } && node test.js) || fail=1
 }
 
+run_bridge_rs() {
+	if ! command -v cargo >/dev/null; then echo "== Rust bridge tests skipped: cargo not found =="; return; fi
+	echo "== Bridge tests (rust) =="
+	(cd bridge-rs && cargo test --locked 2>&1 | grep -E "^test |test result|error" ) || fail=1
+	(cd bridge-rs && cargo test --locked >/dev/null 2>&1) || fail=1
+}
+
 case "$what" in
 	lua) run_lua ;;
 	godot) run_godot ;;
-	bridge) run_bridge ;;
-	*) run_lua; run_godot; run_bridge ;;
+	bridge) run_bridge; run_bridge_rs ;;
+	*) run_lua; run_godot; run_bridge; run_bridge_rs ;;
 esac
 [ $fail -eq 0 ] && echo "ALL TESTS PASSED" || echo "SOME TESTS FAILED"
 exit $fail

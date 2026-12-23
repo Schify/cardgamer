@@ -42,6 +42,9 @@ var _turn_url: LineEdit
 var _turn_user: LineEdit
 var _turn_pass: LineEdit
 var _rejoin_copy: Button
+var _invite_btn: Button
+var _code_btn: Button
+var _about_packs: Label
 var _man_box: VBoxContainer       # host: the whole add-a-player block, in the lobby
 var _lobby_ready: CheckButton
 var _lobby_clock := 0.0
@@ -84,6 +87,7 @@ func _ready():
 	_build_manual_join()
 	_build_connecting()
 	_build_lobby()
+	_build_about()
 	RTCManager.manual_blob_ready.connect(_on_blob)
 
 	get_viewport().size_changed.connect(_fit)
@@ -100,6 +104,15 @@ func _ready():
 	if Session.consume_auto_rejoin():
 		_connecting = true
 		Session.rejoin()
+	# the page was opened from an invitation link: show the join page with room (and server) filled in
+	if not Session.invite.is_empty():
+		code.text = Session.invite.room
+		if Session.invite.has("server"):
+			_server_edit.text = Session.invite.server
+			_server_edit.visible = true
+		_page = "online"
+		status.text = "Invitation to room %s%s. Enter your name and press Join." % [Session.invite.room, " on " + Session.invite.server if Session.invite.has("server") else ""]
+		Session.invite = {}
 	_apply(true)
 
 # ---------------------------------------------------------------- building blocks
@@ -252,12 +265,22 @@ func _need_webrtc() -> bool:
 	return false
 
 # the coordination server to use: what the player typed (ws:// or wss:// only), else the default
+# The standard server: bridge.<this site> in the web build, otherwise the built-in address.
+func _standard_server() -> String:
+	var d := Session.default_bridge()
+	return d if d != "" else SIGNAL_URL
+
 func _url() -> String:
-	var u := _server_edit.text.strip_edges() if _server_edit != null else ""
-	if u.begins_with("ws://") or u.begins_with("wss://"):
-		Session.bridge_url = u
-		return u
-	return SIGNAL_URL
+	var typed := _server_edit.text if _server_edit != null else ""
+	var u := Session.normalize_server_url(typed)
+	if u == "":
+		u = _standard_server()
+		if typed.strip_edges() != "":
+			status.text = "That is not a server address, using %s" % u
+	elif _server_edit != null and _server_edit.text != u:
+		_server_edit.text = u   # show what was understood
+	Session.bridge_url = u
+	return u
 
 # ---------------------------------------------------------------- pages
 func _build_home() -> void:
@@ -270,6 +293,7 @@ func _build_home() -> void:
 		_apply(false))
 	_button(p, "Settings (cards, sound, display)", func(): get_tree().change_scene_to_file("res://scenes/settings.tscn"))
 	_button(p, "Sandbox (no rules)", func(): Net.start_game())
+	_button(p, "About and licenses", func(): _goto("about"))
 
 func _build_bots() -> void:
 	var p := _page_box("bots")
@@ -300,7 +324,7 @@ func _build_online() -> void:
 	_button(p, "No server: connect with copy/paste codes…", func(): _goto("manual"))
 	var srv := _button(p, "Server address…", func(): pass)
 	_server_edit = LineEdit.new()
-	_server_edit.text = Session.bridge_url if Session.bridge_url != "" else SIGNAL_URL
+	_server_edit.text = Session.bridge_url if Session.bridge_url != "" and Session.bridge_url != SIGNAL_URL else _standard_server()
 	_server_edit.placeholder_text = "wss://your-server/"
 	_server_edit.visible = false
 	p.add_child(_server_edit)
@@ -470,7 +494,58 @@ func _build_lobby() -> void:
 	_rejoin_copy = _button(p, "Copy rejoin code", func():
 		DisplayServer.clipboard_set(Session.rejoin_code())
 		status.text = "Rejoin code copied (keep it secret)")
+	_invite_btn = _button(p, "Copy invite link", func():
+		var srv := Session.bridge_url if Session.bridge_url != _standard_server() else ""
+		DisplayServer.clipboard_set(Session.make_invite_link(Session.page_base_url(), Session.hosting_room if RTCManager.is_host else Session.room_code, srv))
+		status.text = "Invite link copied. Anyone with it can ask to join this room.")
+	_code_btn = _button(p, "Copy room code", func():
+		DisplayServer.clipboard_set(Session.hosting_room if RTCManager.is_host else Session.room_code)
+		status.text = "Room code copied")
 	_button(p, "Leave room", func(): GameEngine.leave())
+
+# ---- about: disclaimer, engine licenses, what each loaded pack says about its own license
+const ABOUT_TEXT := "CardGamer is provided as is, without warranty of any kind. Use it at your own risk.\n\nOnline play connects players directly to each other (WebRTC). The people you play with can see your network address, as with any peer-to-peer game. A relay or signaling server only helps you find each other; it does not see the game. Do not share rejoin codes or relay passwords.\n\nGame mods and asset packs are made by their authors, are not reviewed or endorsed by this project, and keep their own licenses. Packs hold images, sounds and data only; mods run in a restricted Lua sandbox on the host's device only.\n\nThird-party software used: Godot Engine (MIT), the Lua GDExtension and Lua (MIT), godot-webrtc-native (MIT). Full texts below and in LICENSES.md."
+
+func _build_about() -> void:
+	var p := _page_box("about")
+	var intro := _note(p, ABOUT_TEXT)
+	intro.modulate = Color(1, 1, 1, 0.9)
+	p.add_child(HSeparator.new())
+	_note(p, "Content in use")
+	_about_packs = _note(p, "")
+	p.add_child(HSeparator.new())
+	var box := VBoxContainer.new()
+	box.visible = false
+	p.add_child(box)
+	var godot_txt := TextEdit.new()
+	godot_txt.editable = false
+	godot_txt.custom_minimum_size = Vector2(0, 260)
+	godot_txt.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	box.add_child(godot_txt)
+	_button(p, "Show engine license texts", func():
+		if godot_txt.text == "":
+			godot_txt.text = about_engine_text()
+		box.visible = not box.visible)
+	_button(p, "Back", func(): _goto("home"))
+
+# Godot ships its own license/copyright data; showing it satisfies the engine's notice requirement.
+static func about_engine_text() -> String:
+	var t := "Godot Engine %s\n\n" % Engine.get_version_info().get("string", "")
+	t += Engine.get_license_text() + "\n\n"
+	var info := Engine.get_license_info()
+	for k in info.keys():
+		t += "---- %s ----\n%s\n\n" % [k, info[k]]
+	return t
+
+# one line per pack: name, version and the license the pack declares (packs without one are marked)
+static func about_pack_lines(manifests: Array) -> String:
+	var lines := PackedStringArray()
+	for m in manifests:
+		if not (m is Dictionary):
+			continue
+		var lic := str(m.get("license", "")).strip_edges().left(200)
+		lines.append("%s: %s" % [str(m.get("name", m.get("id", "?"))).left(60), lic if lic != "" else "no license stated"])
+	return "\n".join(lines) if not lines.is_empty() else "(none)"
 
 # ---------------------------------------------------------------- which page, and keeping it right
 func _desired() -> String:
@@ -482,6 +557,14 @@ func _desired() -> String:
 		return "connecting"
 	return _page
 
+func _pack_manifests() -> Array:
+	var out: Array = []
+	for m in mods:
+		out.append({"name": m.get("name", m.get("id", "?")), "license": m.get("license", "")})
+	for id in AssetStore.packs:
+		out.append(AssetStore.packs[id].manifest)
+	return out
+
 func _apply(force: bool) -> void:
 	var want := _desired()
 	if want == "lobby":
@@ -491,6 +574,8 @@ func _apply(force: bool) -> void:
 	_shown = want
 	for n in _pages:
 		_pages[n].visible = n == want
+	if want == "about":
+		_about_packs.text = about_pack_lines(_pack_manifests())
 	_head_name.visible = want == "home" or want == "online" or want == "manual" or want == "manual_join"
 	_rejoin_btn.text = "Rejoin last room (%s)" % Session.room_code
 	_rejoin_btn.visible = Session.has_room() and not RTCManager.is_host
@@ -512,6 +597,8 @@ func _refresh_lobby() -> void:
 	var room := Session.hosting_room if host else Session.room_code
 	_man_box.visible = host and Session.manual
 	_rejoin_copy.visible = not Session.manual
+	_code_btn.visible = not Session.manual and room != ""
+	_invite_btn.visible = not Session.manual and Session.page_base_url() != "" and room != ""
 	var rows: Array = GameEngine.room_rows()
 	if host and not mods.is_empty() and not _lobby_pick.counts.is_empty():
 		var ch := picker_choice(_lobby_pick)

@@ -95,6 +95,7 @@ var _coord_ever_open := false
 var _coord_connect_started_at := 0.0
 const COORD_CONNECT_TIMEOUT_SEC := 6.0
 var _coord_room_code := ""
+var _coord_url := ""
 
 
 var _user_ice: Array = []    # relay entered by the player in the menu
@@ -225,6 +226,7 @@ func try_coordination_host(bridge_url: String) -> void:
 	_coord_connected = false
 	_coord_ever_open = false
 	_coord_connect_started_at = Time.get_ticks_msec() / 1000.0
+	_coord_url = bridge_url
 	var err = _coord_socket.connect_to_url(bridge_url)
 	if err != OK:
 		coordination_failed.emit("Could not reach bridge server (bad URL?)")
@@ -239,6 +241,7 @@ func try_coordination_join(bridge_url: String, room_code: String) -> void:
 	_coord_connected = false
 	_coord_ever_open = false
 	_coord_connect_started_at = Time.get_ticks_msec() / 1000.0
+	_coord_url = bridge_url
 	var err = _coord_socket.connect_to_url(bridge_url)
 	if err != OK:
 		coordination_failed.emit("Could not reach bridge server (bad URL?)")
@@ -538,13 +541,13 @@ func _process(delta: float) -> void:
 			# Never got past the handshake at all — connect_to_url() only
 			# queues the attempt, so this is the actual failure signal.
 			_coord_connect_started_at = 0.0
-			coordination_failed.emit("Bridge connection closed before it opened — check it's running and the URL/port are correct")
+			coordination_failed.emit("Could not open a connection to %s. Check the address; a server on a normal domain needs wss:// (a redirect from http is a sign of ws://)." % _coord_url)
 	elif coord_state == WebSocketPeer.STATE_CONNECTING and not _coord_ever_open and _coord_connect_started_at > 0.0:
 		var elapsed = (Time.get_ticks_msec() / 1000.0) - _coord_connect_started_at
 		if elapsed > COORD_CONNECT_TIMEOUT_SEC:
 			_coord_connect_started_at = 0.0
 			_coord_socket.close()
-			coordination_failed.emit("Timed out waiting for the bridge server to respond")
+			coordination_failed.emit("No answer from %s within %d seconds. Check the address, the DNS name and that ports 80/443 reach the server." % [_coord_url, int(COORD_CONNECT_TIMEOUT_SEC)])
 
 	_watch_links()
 

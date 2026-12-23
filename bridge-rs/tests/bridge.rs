@@ -344,3 +344,19 @@ fn parser_never_panics_on_odd_input() {
         let _ = parse_client_message(s, &cfg);
     }
 }
+
+#[test]
+fn whole_numbers_written_as_floats_are_accepted() {
+    let cfg = Config::default();
+    let m = r#"{"type":"signal","target":1.0,"payload":{"type":"offer","sdp":"x","candidates":[{"media":"0","index":0.0,"name":"n"}]}}"#;
+    match parse_client_message(m, &cfg).unwrap() {
+        ClientMsg::Signal { target, payload } => {
+            assert_eq!(target, Some(1));
+            assert_eq!(payload.candidates[0].index, 0);
+        }
+        _ => panic!(),
+    }
+    let frac = r#"{"type":"signal","target":1.5,"payload":{"type":"offer","sdp":"x"}}"#;
+    assert!(matches!(parse_client_message(frac, &cfg).unwrap(), ClientMsg::Signal { target: None, .. }));
+    assert!(describe_signal(m).contains("candidates 1"));
+}

@@ -85,3 +85,6 @@ Add a test in `tests/lua/` using `T.start_files` (see `tests/README.md`): start 
 * Hard-coding 4 players. Use `g.n`.
 * Forgetting that an action not listed in the current state is rejected: that is intended.
 * Putting secrets in zone names or announcements; everyone sees those. Use `visible` on zones instead.
+
+## License line
+Add `"license": "…"` to your `mod.json` (and `pack.json`). The game's "About and licenses" page lists it next to the pack or mod name; entries without one show "no license stated".

@@ -8,15 +8,11 @@
 
 config_version=5
 
-[animation]
-
-compatibility/default_parent_skeleton_in_mesh_instance_3d=true
-
 [application]
 
 config/name="CardGamer"
 run/main_scene="res://scenes/menu.tscn"
-config/features=PackedStringArray("4.7", "GL Compatibility")
+config/features=PackedStringArray("4.4", "GL Compatibility")
 config/icon="res://texture/cards/6_of_clubs.png"
 
 [autoload]
@@ -28,6 +24,7 @@ GameEngine="*res://autoload/GameEngine.gd"
 UI="*res://autoload/UI.gd"
 AssetStore="*res://autoload/AssetStore.gd"
 Sfx="*res://autoload/Sfx.gd"
+BuildInfo="*res://autoload/BuildInfo.gd"
 
 [display]
 
@@ -40,12 +37,10 @@ version_control/autoload_on_startup=true
 
 [editor_plugins]
 
-enabled=PackedStringArray()
+enabled=PackedStringArray("res://addons/build_stamp/plugin.cfg", "res://addons/gd-plug-ui/plugin.cfg")
 
 [rendering]
 
-textures/canvas_textures/default_texture_filter=2
 renderer/rendering_method="gl_compatibility"
 renderer/rendering_method.mobile="gl_compatibility"
-textures/vram_compression/import_etc2_astc=true
-anti_aliasing/quality/msaa_2d=1
+textures/canvas_textures/default_texture_filter=2
