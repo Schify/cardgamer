@@ -271,7 +271,8 @@ func _handle_coord_message(data: Dictionary) -> void:
 			joined_room.emit(cid)
 			_begin_client_offer(HOST_ID, true)
 		"signal":
-			var from_id = int(data.get("from", 0)) if data.get("from") != "host" else HOST_ID
+			var from = data.get("from", 0)
+			var from_id = HOST_ID if str(from) == "host" else int(from)   
 			var payload: Dictionary = data.get("payload", {})
 			_handle_incoming_signal(from_id, payload)
 		"peer_left":
@@ -382,8 +383,7 @@ func _begin_client_offer(remote_id: int, coord := false) -> void:
 	pc.session_description_created.connect(_on_sdp_created.bind(remote_id))
 	pc.ice_candidate_created.connect(_on_ice_candidate.bind(remote_id))
 	pc.create_offer()
-	if coord:
-		call_deferred("_flush_coord_signal_when_ready", remote_id)   # send the offer through the bridge when it is complete
+	# a bridge handshake is sent from _process once the offer is complete (see _flush_coord_signal_when_ready)
 
 
 func _on_sdp_created(type_: String, sdp: String, remote_id: int) -> void:
@@ -405,20 +405,20 @@ func _on_ice_candidate(media: String, index: int, name: String, remote_id: int) 
 func _handle_incoming_signal(from_id: int, payload: Dictionary) -> void:
 	# Used by coordination mode: payload is {"type":"offer"/"answer", "sdp":..., "candidates":[...]}
 	var type_ = payload.get("type", "")
+	_log("received %s from %s through the bridge (%d candidates)" % [type_, "the host" if from_id == HOST_ID else "player %d" % from_id, (payload.get("candidates", []) as Array).size()])
 	if type_ == "offer":
 		# We are the host receiving a client's offer.
 		var pc := WebRTCPeerConnection.new()
 		pc.initialize({"iceServers": ice_servers})
 		multiplayer_peer.add_peer(pc, from_id)
-		_pending_handshakes[from_id] = {"pc": pc, "candidates": [], "role": "answer", "done": false, "coord": true}
+		_pending_handshakes[from_id] = {"pc": pc, "candidates": [], "role": "answer", "done": false, "coord": true, "t0": Time.get_ticks_msec()}
 		pc.session_description_created.connect(_on_sdp_created.bind(from_id))
 		pc.ice_candidate_created.connect(_on_ice_candidate.bind(from_id))
 		pc.set_remote_description("offer", payload.get("sdp", ""))
 		for c in payload.get("candidates", []):
 			pc.add_ice_candidate(c.get("media", ""), int(c.get("index", 0)), c.get("name", ""))
-		# The answer is generated automatically by set_remote_description
-		# above; _on_sdp_created will fire once it's ready.
-		call_deferred("_flush_coord_signal_when_ready", from_id)
+		# The answer is generated automatically by set_remote_description above; _on_sdp_created fires once it is
+		# ready and _process sends it through the bridge when gathering has finished.
 	elif type_ == "answer":
 		var handshake = _pending_handshakes.get(from_id)
 		if handshake == null:
@@ -429,27 +429,39 @@ func _handle_incoming_signal(from_id: int, payload: Dictionary) -> void:
 			pc.add_ice_candidate(c.get("media", ""), int(c.get("index", 0)), c.get("name", ""))
 
 
+# How long to wait for ICE gathering before sending what has been found so far.
+const COORD_GATHER_MAX_MS := 8000
+
+# The handshake is ready to go out when its description exists and gathering finished, or - so that an
+# unreachable STUN server cannot block it for ever - when candidates were found and the wait has run long.
+static func coord_ready(has_sdp: bool, gathering_complete: bool, waited_ms: int, n_candidates: int) -> bool:
+	if not has_sdp:
+		return false
+	return gathering_complete or (waited_ms >= COORD_GATHER_MAX_MS and n_candidates > 0)
+
+# Called every frame from _process for handshakes that go through the bridge. It must NOT re-schedule itself
+# with call_deferred: Godot runs deferred calls queued during a flush in the same frame, so that spins the main
+# loop for ever and the connection (which needs the main loop to gather) never completes.
 func _flush_coord_signal_when_ready(remote_id: int) -> void:
-	# Poll until this handshake's local description + full ICE gathering
-	# is ready, then ship it over the coordination socket in one message.
 	var handshake = _pending_handshakes.get(remote_id)
 	if handshake == null or handshake.get("done", false):
 		return
 	var pc: WebRTCPeerConnection = handshake["pc"]
-	if handshake.has("sdp") and pc.get_gathering_state() == WebRTCPeerConnection.GATHERING_STATE_COMPLETE:
-		handshake["done"] = true
-		_coord_send({
-			"type": "signal",
-			"target": remote_id,
-			"from": "host" if is_host else self_id,
-			"payload": {
-				"type": handshake["desc_type"],
-				"sdp": handshake["sdp"],
-				"candidates": handshake["candidates"],
-			},
-		})
-	else:
-		call_deferred("_flush_coord_signal_when_ready", remote_id)
+	var waited := Time.get_ticks_msec() - int(handshake.get("t0", Time.get_ticks_msec()))
+	if not coord_ready(handshake.has("sdp"), pc.get_gathering_state() == WebRTCPeerConnection.GATHERING_STATE_COMPLETE, waited, (handshake["candidates"] as Array).size()):
+		return
+	handshake["done"] = true
+	_log("sending %s through the bridge (%d candidates, %d ms)" % [handshake["desc_type"], handshake["candidates"].size(), waited])
+	_coord_send({
+		"type": "signal",
+		"target": remote_id,
+		"from": "host" if is_host else self_id,
+		"payload": {
+			"type": handshake["desc_type"],
+			"sdp": handshake["sdp"],
+			"candidates": handshake["candidates"],
+		},
+	})
 
 
 const JoinCode := preload("res://scenes/join_code.gd")
@@ -555,8 +567,11 @@ func _process(delta: float) -> void:
 	# emit the copy-paste blob exactly once.
 	for remote_id in _pending_handshakes.keys():
 		var handshake = _pending_handshakes[remote_id]
-		if handshake.get("done", false) or handshake.get("coord", false):
-			continue    # bridge handshakes are sent by _flush_coord_signal_when_ready, not shown as a blob
+		if handshake.get("done", false):
+			continue
+		if handshake.get("coord", false):
+			_flush_coord_signal_when_ready(remote_id)   # bridge handshake: sent through the bridge, not shown as a blob
+			continue
 		if handshake.has("sdp") == false:
 			continue
 		var pc: WebRTCPeerConnection = handshake["pc"]

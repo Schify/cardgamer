@@ -197,6 +197,7 @@ func _ready() -> void:
 	_check(M.about_pack_lines([]) == "(none)" and M.about_engine_text().begins_with("Godot Engine"), "about: engine text available")
 	# relay servers handed out by the bridge
 	var R = load("res://autoload/RTCManager.gd")
+	_check(not R.coord_ready(false, true, 99999, 5) and R.coord_ready(true, true, 0, 0) and not R.coord_ready(true, false, 100, 5) and R.coord_ready(true, false, 8000, 1) and not R.coord_ready(true, false, 8000, 0), "bridge handshake: sent when gathering is complete, or after the wait with candidates; never without a description")
 	var ok1: Array = R.sanitize_ice_servers([{"urls": ["turn:h:3478", "http://evil", "turns:h:5349"], "username": "1:ab", "credential": "xyz"}, {"urls": "stun:h:3478"}, {"urls": ["file:///etc"]}, 5, {"urls": [1, null]}])
 	_check(ok1.size() == 2 and ok1[0].urls == ["turn:h:3478", "turns:h:5349"] and ok1[0].username == "1:ab" and ok1[1].urls == ["stun:h:3478"] and not ok1[1].has("username"), "bridge ICE: valid entries kept, bad URLs and entries dropped")
 	_check(R.sanitize_ice_servers("x").is_empty() and R.sanitize_ice_servers(null).is_empty() and R.sanitize_ice_servers([{"urls": ["turn:" + "a".repeat(300)]}]).is_empty(), "bridge ICE: wrong types and over-long URLs ignored")
