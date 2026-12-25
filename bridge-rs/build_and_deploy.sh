@@ -46,11 +46,19 @@ ssh "${PI_HOST}" bash -s <<'REMOTE'
 cd ~/cardgamer
 sudo install -m 755 ./bridge/cardgamer-bridge /usr/local/bin/cardgamer-bridge
 sudo install -m 644 ./bridge/cardgamer-bridge.service /etc/systemd/system/cardgamer-bridge.service
-sudo install -m 600 -o root -g root ./bridge/cardgamer-bridge.env /etc/cardgamer-bridge.env
 sudo systemctl daemon-reload
 sudo systemctl enable --now cardgamer-bridge
 sleep 1
 curl -sf localhost:47213/health && echo "==> Healthy" || echo "==> Unhealthy"
+REMOTE
+
+ssh "${PI_HOST}" bash -s <<'REMOTE'
+if [ -f "/etc/cardgamer-bridge.env" ]; then
+  echo "/etc/cardgamer-bridge.env already exists, skipping install for it"
+else
+  echo "Installing new /etc/cardgamer-bridge.env, might need adjustments"
+  sudo install -m 600 -o root -g root ./bridge/cardgamer-bridge.env /etc/cardgamer-bridge.env
+fi
 REMOTE
 
 echo "==> Done."

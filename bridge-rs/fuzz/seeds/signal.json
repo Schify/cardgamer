@@ -1,0 +1,1 @@
+{"type":"signal","target":1,"payload":{"type":"offer","sdp":"v=0\r\n","candidates":[{"media":"0","index":0,"name":"candidate:1 1 UDP 2122252543 192.168.1.5 5000 typ host"}]}}

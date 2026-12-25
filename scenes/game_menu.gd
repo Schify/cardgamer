@@ -1,5 +1,6 @@
 extends Control
 const RoomState := preload("res://scenes/room_state.gd")
+const SaveGame := preload("res://scenes/save_game.gd")
 # The in-game menu (opened with the Menu button or Esc): resume, who is here, host controls, settings, leave.
 # It only calls GameEngine functions; the host-only ones check again on the host, so hiding a button is not the security.
 # Content: Resume / Players (host: Remove) / Game (host: bot speed, restart, end for everyone) / Rejoin code / Settings / Leave.
@@ -99,6 +100,11 @@ func _build() -> void:
 			close()
 			view.open_log())
 
+	if view != null and view.has_method("has_own_hand") and view.has_own_hand():
+		_btn("Arrange my hand…", func():
+			close()
+			view.open_sort())
+
 	_header("Players")
 	var you := Label.new()
 	you.text = "You are seat %d of %d" % [GameEngine.local_seat, GameEngine.seat_count]
@@ -155,12 +161,42 @@ func _build() -> void:
 				view._toast(err, Color(1, 0.6, 0.5))
 			else:
 				close()))
+		_btn("Undo last move", func(): _ask("Take back the last move? Everyone sees the game go back one step.", func():
+			var err := GameEngine.undo(0, "The host")
+			if err != "":
+				view._toast(err, Color(1, 0.6, 0.5))
+			else:
+				close()))
+		_btn("Save game", func():
+			var d := GameEngine.make_save()
+			if d.is_empty():
+				view._toast("Nothing to save", Color(1, 0.6, 0.5))
+				return
+			var w := SaveGame.write(d)
+			if w.has("error"):
+				view._toast(w.error, Color(1, 0.6, 0.5))
+				return
+			if OS.has_feature("web"):
+				JavaScriptBridge.download_buffer(SaveGame.to_text(d).to_utf8_buffer(), w.path.get_file(), "application/json")
+			view._toast("Saved: %s. The file holds every hidden card: keep it private." % w.path.get_file(), Color.WHITE))
+		_btn("Copy save to clipboard", func():
+			var d := GameEngine.make_save()
+			if not d.is_empty():
+				load("res://scenes/clip.gd").copy(SaveGame.to_text(d))
+				view._toast("Save copied. Keep it private.", Color.WHITE))
 		_btn("End match for everyone", func(): _ask("End the match for everyone and go back to the lobby?", func(): GameEngine.end_match()), "danger")
+
+	if not _is_host():
+		_header("Game")
+		_btn("Ask the host to undo my last move", func():
+			GameEngine.request_undo()
+			view._toast("Asked the host", Color.WHITE)
+			close())
 
 	if Session.room_code != "":
 		_header("Connection")
 		_btn("Copy rejoin code", func():
-			DisplayServer.clipboard_set(Session.rejoin_code())
+			load("res://scenes/clip.gd").copy(Session.rejoin_code())
 			view._toast("Rejoin code copied. Keep it secret: it lets its holder take your seat.", Color.WHITE))
 
 	_header("Settings")

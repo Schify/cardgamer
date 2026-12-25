@@ -105,8 +105,10 @@ function T.mirror()
 		table.sort(names)
 		local p = {}
 		for _, n in ipairs(names) do
-			local ids = {}
-			for i, u in ipairs(m.zones[n]) do ids[i] = tostring(u) end
+			local ids, known = {}, true
+			for i, u in ipairs(m.zones[n]) do ids[i] = u; if not m.ident[u] then known = false end end
+			if not known then table.sort(ids) end      -- somebody else's hand: only who is in it counts, not the order
+			for i, u in ipairs(ids) do ids[i] = tostring(u) end
 			p[#p + 1] = n .. "=" .. table.concat(ids, ",") .. ";"
 		end
 		return table.concat(p)

@@ -199,7 +199,7 @@ end)
 
 T.test("zone: shuffle emits a permutation of the same uids", function()
 	T.reset_hooks()
-	CG.setup_hook = function(g) g:zone("deck", { visible = "none" }) end
+	CG.setup_hook = function(g) g:zone("deck", { visible = "all" }) end      -- a face-up deck: its order is public
 	local gm = T.start(H, 2)
 	gm:run(function(g) g:create("deck", cg.deck.standard()) end)
 	local before = {}

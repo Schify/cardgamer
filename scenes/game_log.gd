@@ -11,6 +11,7 @@ var _scroll: ScrollContainer
 var _rows: VBoxContainer
 var _filter: OptionButton
 var _latest: Button
+var _copy_btn: Button
 var _kinds: Array = []                # kinds in the order the filter lists them (index 0 = all)
 var _follow := true
 var shown := 0                        # rows currently built (for tests)
@@ -41,6 +42,15 @@ func _ready() -> void:
 	_filter = OptionButton.new()
 	_filter.item_selected.connect(func(_i): _rebuild())
 	top.add_child(_filter)
+	var cp := Button.new()
+	cp.text = "Copy log"
+	cp.pressed.connect(func():
+		var lines := PackedStringArray()
+		for e in _entries():
+			if _wanted(e):
+				lines.append(str(e.text))
+		load("res://scenes/clip.gd").copy("\n".join(lines)))
+	_copy_btn = cp
 	var x := Button.new()
 	x.text = "Close"
 	x.pressed.connect(close)
@@ -58,6 +68,7 @@ func _ready() -> void:
 	_latest.visible = false
 	_latest.pressed.connect(func(): _follow = true; _to_bottom())
 	col.add_child(_latest)
+	col.add_child(_copy_btn)
 	_scroll.get_v_scroll_bar().value_changed.connect(_scrolled)
 	_rebuild()
 	_fit()

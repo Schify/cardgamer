@@ -201,3 +201,10 @@ navigation (hosting or being joined always shows the lobby), and every page fits
 ## Drag sync
 
 * `t_room` ("drag:" checks): a dragged card's position travels relative to the dragger's seat and is turned for each receiver (`Net.drag_to_wire` / `drag_from_wire`), sizes of screens may differ, malformed messages are ignored. The cosmetic motion over the network itself is not covered.
+
+Hand arrangement: `tests/lua/test_hand.lua` (reorder validation, per-seat privacy of order/index/snapshot, sort rules),
+`t_room` (rule builder `scenes/hand_rule.gd`), `t_replay` (drag privacy, arrangeable-hand checks). The table checksum is per seat
+(`Game:_digest(seat)`): re-record fixtures after changing it.
+
+`tests/lua/test_save.lua` checks that the recorded calls of a bot game replay to identical per-seat digests (the basis of save games);
+`t_room` covers the save file format and its validation.

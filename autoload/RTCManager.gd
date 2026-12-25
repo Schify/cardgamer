@@ -166,7 +166,9 @@ func reset() -> void:
 		mp.peer_disconnected.disconnect(_on_mp_peer_disconnected)
 	if multiplayer_peer != null:
 		multiplayer_peer.close()
-	mp.multiplayer_peer = null
+	# NOT null: with no peer at all Godot treats the player as "not the server" and no match can be started.
+	# The offline peer is what the engine has before any connection: unique id 1, no other peers.
+	mp.multiplayer_peer = OfflineMultiplayerPeer.new()
 	multiplayer_peer = null
 	_coord_socket.close()
 	_coord_socket = WebSocketPeer.new()
@@ -272,7 +274,7 @@ func _handle_coord_message(data: Dictionary) -> void:
 			_begin_client_offer(HOST_ID, true)
 		"signal":
 			var from = data.get("from", 0)
-			var from_id = HOST_ID if str(from) == "host" else int(from)   
+			var from_id = HOST_ID if str(from) == "host" else int(from)
 			var payload: Dictionary = data.get("payload", {})
 			_handle_incoming_signal(from_id, payload)
 		"peer_left":

@@ -222,9 +222,11 @@ end
 function Game:_zone_op(z, o)
 	o = o or z.opts
 	z.opts = o
+	if o.arrange ~= nil and z.arrange == nil then z.arrange = cg.clean_arrange(o.arrange) end
 	return { op = "zone", name = z.name, base = z.base, owner = z.owner, layout = z.layout,
 		anchor = o.anchor, scale = o.scale, click = o.click, drop = o.drop, back = o.back,
-		interact = o.interact or "owner", label = o.label or z.base,
+		interact = o.interact or "owner", label = o.label or z.base, reorder = o.reorder ~= false,
+		arrange = z.arrange and z.arrange.pub or nil,
 		visible = type(z.visible) == "string" and z.visible or "custom" }
 end
 
@@ -281,7 +283,10 @@ function Game:_emit_move(card, idx)
 	for s = 1, self.n do
 		local vis = self:_can_see(card, s)
 		card.known[s] = vis
-		local op = { op = "move", uid = card.uid, to = card.zone.name, index = idx, by = card.slot, back = card.back }
+		local z = card.zone
+		-- somebody else's hand: where in the hand the card sits is private (it follows that player's own order)
+		local private = z.visible == "owner" and z.owner ~= 0 and z.owner ~= s
+		local op = { op = "move", uid = card.uid, to = z.name, index = (not private) and idx or nil, by = card.slot, back = card.back }
 		if vis then put_ident(op, card) end
 		self:_emit_to(s, op)
 	end
@@ -361,8 +366,12 @@ function Game:move(card, zone, o)
 	if not o.keep_shown then card.shown = {} end
 	card.zone = zone
 	local cs, idx = zone.cards, nil
+	local rule_cmp = self:_rule_cmp(zone)
 	if o.index then
 		idx = math.max(1, math.min(o.index, #cs + 1))
+	elseif rule_cmp then          -- the owner's own sort rule beats the game's sort for their hand
+		idx = #cs + 1
+		for i = 1, #cs do if rule_cmp(card, cs[i]) then idx = i; break end end
 	elseif zone.sort then
 		idx = #cs + 1
 		for i = 1, #cs do if zone.sort(card, cs[i]) then idx = i; break end end
@@ -376,6 +385,214 @@ function Game:move(card, zone, o)
 	self:_refresh_zone(zone)
 	if o.delay then self:pause(o.delay) end
 end
+
+---------------------------------------------------------------------------
+-- Hand order. A player may rearrange the cards of a hand they own (a per-seat zone whose cards only the owner sees);
+-- the host keeps that order in zone.cards, so scripts see it (zone:at(i), zone:list()), it survives a reconnect,
+-- and only the owner is ever told about it. A game can forbid it per zone with reorder = false.
+---------------------------------------------------------------------------
+local function hand_like(z) return z.owner ~= 0 and z.visible == "owner" end
+
+local MAX_RULE_KEYS, MAX_SUITS = 4, 16
+local RULE_KEYS = { suit = true, rank = true, color = true, id = true, field = true, named = true }
+local RED = { hearts = true, diamonds = true, h = true, d = true }
+
+-- rule = { {key="suit", order={"clubs","hearts",...}, dir="asc"|"desc"}, {key="rank", dir="desc"}, ... }
+-- Returns a cleaned copy, or nil and a reason. Only plain data is accepted.
+function cg.clean_sort_rule(rule)
+	if type(rule) ~= "table" then return nil, "a sort rule is a list" end
+	local out = {}
+	for i, k in ipairs(rule) do
+		if i > MAX_RULE_KEYS then return nil, "too many sort keys" end
+		if type(k) ~= "table" or not RULE_KEYS[k.key] then return nil, "unknown sort key" end
+		local e = { key = k.key, dir = (k.dir == "desc") and "desc" or "asc" }
+		if k.key == "field" or k.key == "named" then
+			local nm = k.key == "field" and k.field or k.name
+			if type(nm) ~= "string" or nm == "" or #nm > 24 then return nil, "bad sort key name" end
+			e[k.key == "field" and "field" or "name"] = nm
+		end
+		if (k.key == "suit" or k.key == "color") and k.order ~= nil then
+			if type(k.order) ~= "table" or #k.order > MAX_SUITS then return nil, "bad order list" end
+			e.order = {}
+			for j, v in ipairs(k.order) do
+				if type(v) ~= "string" or #v > 24 then return nil, "bad order list" end
+				e.order[j] = v
+			end
+		end
+		out[#out + 1] = e
+	end
+	return out
+end
+
+local function key_value(card, k)
+	if k.key == "field" then
+		local v = type(card.data) == "table" and card.data[k.field]
+		if type(v) == "number" or type(v) == "string" then return v end
+		return 0
+	end
+	if k.key == "rank" then return type(card.rank) == "number" and card.rank or 0 end
+	if k.key == "id" then return tostring(card.id or "") end
+	local name = tostring(card.suit or "")
+	if k.key == "color" then name = RED[name] and "red" or "black" end
+	if k.order then
+		for i, v in ipairs(k.order) do if v == name then return i end end
+		return #k.order + 1
+	end
+	return name
+end
+
+-- comparator for a rule (strict "a goes before b"). arrange = the zone's cleaned arrange spec, for named sorts
+function cg.sort_rule_cmp(rule, arrange)
+	if not rule or #rule == 0 then return nil end
+	return function(a, b)
+		for _, k in ipairs(rule) do
+			if k.key == "named" then
+				local f = arrange and arrange.fns[k.name]
+				if f then
+					local ok1, ab = pcall(f, a, b)
+					local ok2, ba = pcall(f, b, a)
+					ab, ba = ok1 and ab, ok2 and ba
+					if ab and not ba then return k.dir ~= "desc" end
+					if ba and not ab then return k.dir == "desc" end
+				end
+			else
+				local va, vb = key_value(a, k), key_value(b, k)
+				if type(va) ~= type(vb) then va, vb = tostring(va), tostring(vb) end
+				if va ~= vb then
+					if k.dir == "desc" then return va > vb end
+					return va < vb
+				end
+			end
+		end
+		return false
+	end
+end
+
+-- zone option arrange = { suits=, symbols=, keys=, fields=, sorts=, labels=, presets= } : what the player's "arrange my hand"
+-- panel offers for this zone. Only plain data goes to clients; named sort functions stay on the host.
+local ARRANGE_BUILTIN = { suit = "Suit", rank = "Rank", color = "Colour", id = "Card" }
+local function short(v, n) return type(v) == "string" and #v <= n and v or nil end
+function cg.clean_arrange(a)
+	if type(a) ~= "table" then return nil end
+	local pub, fns = {}, {}
+	pub.suits = {}
+	for i, v in ipairs(type(a.suits) == "table" and a.suits or {}) do
+		if i > MAX_SUITS then break end
+		pub.suits[#pub.suits + 1] = short(v, 24)
+	end
+	pub.symbols = {}
+	for k, v in pairs(type(a.symbols) == "table" and a.symbols or {}) do
+		if short(k, 24) and short(v, 8) then pub.symbols[k] = v end
+	end
+	local labels = {}
+	for k, v in pairs(type(a.labels) == "table" and a.labels or {}) do
+		if short(k, 24) and short(v, 40) then labels[k] = v end
+	end
+	local fields, sorts = {}, {}
+	for _, f in ipairs(type(a.fields) == "table" and a.fields or {}) do if short(f, 24) and #fields < 8 then fields[f] = true end end
+	local names = {}
+	for name, f in pairs(type(a.sorts) == "table" and a.sorts or {}) do
+		if short(name, 24) and type(f) == "function" and #names < 8 then fns[name] = f; names[#names + 1] = name end
+	end
+	table.sort(names)
+	-- the keys the panel offers, in its default priority: given by keys = {...}, else suit, rank, then every field and sort
+	local want = {}
+	if type(a.keys) == "table" then
+		for _, k in ipairs(a.keys) do want[#want + 1] = k end
+	else
+		want = { "suit", "rank" }
+		for _, f in ipairs(type(a.fields) == "table" and a.fields or {}) do want[#want + 1] = f end
+		for _, n in ipairs(names) do want[#want + 1] = n end
+	end
+	pub.keys = {}
+	for _, k in ipairs(want) do
+		if short(k, 24) and #pub.keys < 10 then
+			local kind = ARRANGE_BUILTIN[k] and k or (fields[k] and "field") or (fns[k] and "named") or nil
+			if kind then
+				pub.keys[#pub.keys + 1] = { name = k, kind = kind, label = labels[k] or ARRANGE_BUILTIN[k] or k }
+			end
+		end
+	end
+	pub.presets = {}
+	for _, p in ipairs(type(a.presets) == "table" and a.presets or {}) do
+		if #pub.presets < 8 and type(p) == "table" and short(p.label, 40) then
+			local rule = cg.clean_sort_rule(p.rule)
+			if rule then pub.presets[#pub.presets + 1] = { label = p.label, rule = rule } end
+		end
+	end
+	return { pub = pub, fns = fns, fields = fields }
+end
+
+-- a rule may only use what the zone offers: field keys need the field listed, named keys need that sort
+function cg.rule_allowed(rule, arrange)
+	for _, k in ipairs(rule) do
+		if k.key == "field" and not (arrange and arrange.fields[k.field]) then return false, "that sort is not offered here" end
+		if k.key == "named" and not (arrange and arrange.fns[k.name]) then return false, "that sort is not offered here" end
+	end
+	return true
+end
+
+function Game:_rule_cmp(zone)
+	local r = self.hand_rules and zone.owner ~= 0 and self.hand_rules[zone.owner]
+	if r and hand_like(zone) and zone.opts.reorder ~= false then return cg.sort_rule_cmp(r, zone.arrange) end
+end
+
+-- the seat's sort rule (a copy), for scripts: g:hand_rule(seat); nil when they have none
+function Game:hand_rule(seat)
+	local r = self.hand_rules and self.hand_rules[seat]
+	return r and cg.clean_sort_rule(r) or nil
+end
+
+local function stable_sort(list, cmp)      -- table.sort is not stable
+	local idx = {}
+	for i, c in ipairs(list) do idx[c] = i end
+	table.sort(list, function(a, b)
+		if cmp(a, b) then return true end
+		if cmp(b, a) then return false end
+		return idx[a] < idx[b]
+	end)
+end
+
+function Game:_set_hand_rule(seat, rule)
+	local clean, why = cg.clean_sort_rule(rule)
+	if not clean then return false, why end
+	for _, z in ipairs(self.zone_order) do      -- every hand of the seat must offer what the rule uses
+		if z.owner == seat and hand_like(z) and z.opts.reorder ~= false then
+			local ok, w = cg.rule_allowed(clean, z.arrange)
+			if not ok then return false, w end
+		end
+	end
+	self.hand_rules = self.hand_rules or {}
+	self.hand_rules[seat] = #clean > 0 and clean or nil
+	self:_emit_to(seat, { op = "handrule", rule = self:hand_rule(seat) or {} })
+	for _, z in ipairs(self.zone_order) do
+		if z.owner == seat and hand_like(z) and z.opts.reorder ~= false then
+			local cmp = cg.sort_rule_cmp(clean, z.arrange)
+			if cmp then stable_sort(z.cards, cmp) end
+			self:_emit_order(z)
+		end
+	end
+	return true
+end
+
+-- the owner dragged the cards of one hand into a new order: args = { zone = "hand:2", uids = {..} }
+function Game:_reorder(seat, args)
+	local z = type(args) == "table" and type(args.zone) == "string" and self.zones[args.zone]
+	if not z or z.owner ~= seat or not hand_like(z) or z.opts.reorder == false then return false, "you cannot rearrange that" end
+	local uids = args.uids
+	if type(uids) ~= "table" or #uids ~= #z.cards or #uids > 400 then return false, "that order does not match the hand" end
+	local seen, new = {}, {}
+	for i, u in ipairs(uids) do
+		local c = type(u) == "number" and self.cards[math.floor(u)]
+		if not c or c.zone ~= z or seen[c] then return false, "that order does not match the hand" end
+		seen[c] = true
+		new[i] = c
+	end
+	z.cards = new
+	self:_emit_order(z)
+	return true
+end
+
 
 -- g:deal(from, "hand", n, { start = seat, delay = 0.05 }): n cards to every seat's zone
 function Game:deal(from, to, n, o)
@@ -409,7 +626,9 @@ end
 function Game:_emit_order(zone)
 	local uids = {}
 	for i, c in ipairs(zone.cards) do uids[i] = c.uid end
-	self:_emit({ op = "order", zone = zone.name, uids = uids })
+	for s = 1, self.n do
+		if self:_zone_ordered_for(zone, s) then self:_emit_to(s, { op = "order", zone = zone.name, uids = uids }) end
+	end
 end
 
 -- g:destroy(card | {cards} | zone): remove cards from the game
@@ -897,6 +1116,18 @@ function Game:_do_action(seat, name, args)
 		if not found.enabled then return false, "that button is not enabled right now" end
 		name, args = found.action, found.args
 	end
+	if name == "__reorder" or name == "__sortrule" then      -- hand arrangement: always the player's own business
+		local ok, why
+		if name == "__reorder" then ok, why = self:_reorder(seat, args)
+		else ok, why = self:_set_hand_rule(seat, type(args) == "table" and args.rule or nil) end
+		if not ok then
+			-- put the player's screen back to what the host has
+			for _, z in ipairs(self.zone_order) do
+				if z.owner == seat and hand_like(z) then self:_emit_order(z) end
+			end
+		end
+		return ok, why
+	end
 	local st = def.states[self.state]
 	local h = st and st.actions and st.actions[name]
 	if not h then return false, "not possible right now" end
@@ -1029,14 +1260,26 @@ end
 ---------------------------------------------------------------------------
 -- Host entry points (called through cg_rpc)
 ---------------------------------------------------------------------------
-function Game:_digest()
+-- A checksum of the table as one seat sees it. The order of a zone only counts when the seat can see every card in it:
+-- the order of somebody else's hand is private (players may rearrange their hand), so there only the membership counts.
+function Game:_zone_ordered_for(z, seat)
+	for _, c in ipairs(z.cards) do
+		if not self:_can_see(c, seat) then return false end
+	end
+	return true
+end
+
+function Game:_digest(seat)
 	local names = {}
 	for name in pairs(self.zones) do names[#names + 1] = name end
 	table.sort(names)
 	local parts = {}
 	for _, name in ipairs(names) do
+		local z = self.zones[name]
 		local ids = {}
-		for i, c in ipairs(self.zones[name].cards) do ids[i] = tostring(c.uid) end
+		for i, c in ipairs(z.cards) do ids[i] = c.uid end
+		if not self:_zone_ordered_for(z, seat) then table.sort(ids) end
+		for i, u in ipairs(ids) do ids[i] = tostring(u) end
 		parts[#parts + 1] = name .. "=" .. table.concat(ids, ",") .. ";"
 	end
 	return table.concat(parts)
@@ -1048,15 +1291,22 @@ function Game:_snapshot(seat)
 	if self.layout then ops[#ops + 1] = { op = "layout", profiles = self.layout } end
 	for _, z in ipairs(self.zone_order) do ops[#ops + 1] = self:_zone_op(z, z.opts) end
 	for _, z in ipairs(self.zone_order) do
-		for i, c in ipairs(z.cards) do
+		local private = z.visible == "owner" and z.owner ~= 0 and z.owner ~= seat
+		local list = z.cards
+		if private then                       -- somebody else's hand: no order, cards go out sorted by uid
+			list = z:list()
+			table.sort(list, function(a, b) return a.uid < b.uid end)
+		end
+		for i, c in ipairs(list) do
 			local vis = self:_can_see(c, seat)
 			c.known[seat] = vis
-			local op = { op = "move", uid = c.uid, to = z.name, index = i, by = c.slot, back = c.back }
+			local op = { op = "move", uid = c.uid, to = z.name, index = (not private) and i or nil, by = c.slot, back = c.back }
 			if vis then put_ident(op, c) end
 			ops[#ops + 1] = op
 		end
 	end
 	for k, v in pairs(self.vars) do ops[#ops + 1] = { op = "var", key = k, value = v } end
+	if self.hand_rules and self.hand_rules[seat] then ops[#ops + 1] = { op = "handrule", rule = self:hand_rule(seat) } end
 	if self.state then
 		local st = def.states[self.state]
 		ops[#ops + 1] = { op = "stage", name = self.state, label = st and st.label or self.state }
@@ -1079,12 +1329,10 @@ end
 local function flush()
 	local batches = {}
 	if G then
-		local digest
 		for s = 1, G.n do
 			local ops = G.out[s]
 			if #ops > 0 then
-				digest = digest or G:_digest()
-				batches[#batches + 1] = { seat = s, ops = ops, digest = digest }
+				batches[#batches + 1] = { seat = s, ops = ops, digest = G:_digest(s) }
 				G.out[s] = {}
 			end
 		end
@@ -1193,7 +1441,7 @@ function api.view(d)
 	local res = { batches = {}, log = {} }
 	if G and (type(d.seat) ~= "number" or not G.players[d.seat]) then error("no such seat", 0) end
 	if G then
-		res.batches[1] = { seat = d.seat, ops = G:_snapshot(d.seat), digest = G:_digest(), reset = true }
+		res.batches[1] = { seat = d.seat, ops = G:_snapshot(d.seat), digest = G:_digest(d.seat), reset = true }
 	end
 	return res
 end

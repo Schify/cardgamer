@@ -101,6 +101,13 @@ func _replay(path: String, vp: Vector2) -> void:
 			if o.op == "playable" and not o.uids.is_empty():
 				hints += 1
 	_check(hints > 0, "%s: contains playable hints (%d); re-record fixtures if this fails" % [tag, hints])
+	if path.contains("hearts_replay"):
+		# the hand of a finished game is empty: the rules of arranging only need the zone definitions
+		_check(not view.has_own_hand(), "%s: nothing can be rearranged once the game is over" % tag)
+		view.finished = false
+		_check(view.has_own_hand(), "%s: the player has a hand they may arrange" % tag)
+		view.finished = true
+
 	_check(btn_bad == 0, "%s: the HUD buttons always match the host's (%d mismatches, %d non-empty states)" % [tag, btn_bad, btn_checks])
 	if path.contains("hearts_replay"):
 		_check(btn_checks > 0, "%s: the traffic contains script-defined buttons" % tag)

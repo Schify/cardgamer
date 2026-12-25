@@ -363,3 +363,46 @@ The in-game menu shows the same ping next to each player. Clients sanitise what 
 
 `id`, `name`, `players` (see above), `entry`/`files`; **`description`** (one or two sentences) is shown under the game picker in the menu and lobby,
 `packs` lists the asset packs (see `packs/README.md`). Player counts, `default_players`, `player_notes` and `options` are described under *Player counts, options and seating*.
+
+## Arranging the hand
+Players may rearrange a hand they own (a per-seat zone with `visible = "owner"`): drag a card within the hand, or open
+**Game menu > Arrange my hand…** to drag suit chips into their preferred order and sort by rank. The host stores the order
+in the zone, so scripts see it (`zone:at(i)`, `zone:list()`), and it survives reconnects.
+
+* `reorder = false` in `g:zone(...)` forbids it for that zone.
+* The small ⇅ button at the right end of the hand (and Game menu > Arrange my hand…) opens the panel. A game decides what it offers with the zone option `arrange`:
+
+  ```lua
+  g:zone("hand", { per_seat = true, visible = "owner", layout = "fan",
+    arrange = {
+      suits   = { "stars", "moons", "suns" },        -- suit chips, in the default order
+      symbols = { stars = "★", moons = "☾" },        -- chip labels (up to 8 characters)
+      fields  = { "cost" },                          -- card.data fields players may sort by (numbers or strings)
+      sorts   = { value = function(a, b) return a.data.power > b.data.power end },   -- named sorts; a before b?
+      labels  = { cost = "Mana cost", value = "Power" },
+      keys    = { "suit", "cost", "value" },         -- what the panel lists, in default priority (default: suit, rank, fields, sorts)
+      presets = { { label = "Cheap first", rule = { { key = "field", field = "cost" } } } },
+    } })
+  ```
+  Built-in keys are `suit`, `rank`, `color` and `id`. Only listed fields and named sorts can be used, so a player cannot sort by
+  data you did not offer. A named sort that errors is ignored. Players can switch each key on or off, reverse it and reorder
+  the keys; the choice is remembered per game on their device.
+* `g:hand_rule(seat)` returns the seat's sort rule (a list such as `{ {key="suit", order={"spades","hearts"}}, {key="rank", dir="desc"} }`) or nil. Keys: `suit`, `rank`, `color`, `id`.
+* While a player has a rule, cards that arrive in their hand are placed by it; it replaces the zone's own `sort` for that player's hand only.
+* Privacy: only the owner is told the order. Other players get cards of that hand without index and in uid order, the
+  table checksum counts only who is in somebody else's hand. Card movement is still shown live to everybody, like watching someone's hands across a table: another player's cards are interchangeable backs on your screen, so it says nothing about faces or order.
+
+## Save games
+
+The host can save from the game menu ("Save game", or "Copy save to clipboard"; on the web it also downloads the file) and
+continue later from "Load saved game…" (vs bots page, or the lobby for a host). Saves live in `user://saves/`.
+
+A save is a record of every call the host made to your Lua game: the seed and start options, then each action, connection
+event and timer step. Loading starts a fresh game and plays the record back, then checks a per-seat digest. So:
+
+- Nothing to implement in a mod, but the game must be **deterministic**: use `g:rand`, never `os.time`/`os.clock`; the sandbox
+  already blocks those and the seeded random generator. Changing a mod or the engine after saving can make old saves refuse to load
+  ("no longer plays back the same").
+- The file contains the seed, therefore every hidden card. Treat it like the deck.
+- People who are in the room when loading take the saved human seats in join order; seats left empty are treated as players who
+  did not return (a bot takes over if the game has `bot`).

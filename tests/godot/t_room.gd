@@ -169,11 +169,51 @@ func _ready() -> void:
 	_check(GameEngine._info_for(3).seat == 3 and GameEngine._info_for(2).seat == 2 and GameEngine._info_for(1).seat == 1, "match info: every player is told their own seat")
 	_check(GameEngine._info_for(9).seat == 0 and not GameEngine._info.has("seat"), "match info: an unknown peer gets 0, and the shared info is not modified")
 	GameEngine._info = {}
+	# hand arrangement rules
+	var HR = load("res://scenes/hand_rule.gd")
+	var st: Dictionary = HR.default_state()
+	var rl: Array = HR.build(st)
+	_check(rl.size() == 2 and rl[0].key == "suit" and rl[0].order == ["clubs", "diamonds", "spades", "hearts"] and rl[1].key == "rank" and rl[1].dir == "asc", "hand rule: suit first, rank up by default")
+	st = HR.move_suit(st, 3, 0)
+	_check(st.suits == ["hearts", "clubs", "diamonds", "spades"], "hand rule: a suit chip moved to the front")
+	st = HR.move_suit(st, 0, 99)
+	_check(st.suits == ["clubs", "diamonds", "spades", "hearts"], "hand rule: moves are clamped")
+	_check(HR.move_suit(st, 9, 0).suits == st.suits, "hand rule: a bad index changes nothing")
+	var st2: Dictionary = HR.move_key(st, 1, 0)
+	st2.keys[0].dir = "desc"
+	var rf: Array = HR.build(st2)
+	_check(rf[0].key == "rank" and rf[0].dir == "desc" and rf[1].key == "suit", "hand rule: rank first, high to low")
+	st2.keys[0].on = false
+	_check(HR.build(st2).size() == 1 and HR.build(st2)[0].key == "suit", "hand rule: a switched-off key is left out")
+	_check(HR.alternate(st).suits == ["clubs", "diamonds", "spades", "hearts"], "hand rule: alternate colours (black, red, black, red)")
+	_check(HR.alternate(HR.move_suit(st, 3, 1)).suits == ["clubs", "hearts", "spades", "diamonds"], "hand rule: alternating keeps each colour's order")
+	_check(HR.clean_state({"suits": ["a", "a", 5, "b"], "keys": [{"name": "rank", "dir": "desc", "on": "yes"}, {"name": "evil"}]}).suits == ["a", "b"] and HR.clean_state("junk").suits.size() == 4, "hand rule: saved state is sanitised")
+	var cs: Dictionary = HR.clean_state({"keys": [{"name": "rank", "dir": "desc", "on": "yes"}, {"name": "evil"}]})
+	_check(cs.keys.size() == 2 and cs.keys[0].name == "rank" and cs.keys[0].on == false and cs.keys[1].name == "suit", "hand rule: unknown keys dropped, missing ones added last, non-bool 'on' is off")
+	_check(HR.with_suits(HR.default_state(), ["stars", "hearts", 3]).suits == ["clubs", "diamonds", "spades", "hearts", "stars"], "hand rule: unseen suits are added at the end")
+	_check(HR.symbol("hearts") == "♥" and HR.symbol("stars") == "sta" and HR.symbol("stars", {"symbols": {"stars": "★"}}) == "★", "hand rule: suit symbols, a game may name its own")
+	var spec := {"suits": ["stars", "moons"], "keys": [{"name": "suit", "kind": "suit", "label": "Suit"}, {"name": "cost", "kind": "field", "label": "Cost"}, {"name": "value", "kind": "named", "label": "Value"}]}
+	var sd: Dictionary = HR.default_state(spec)
+	_check(sd.suits == ["stars", "moons"] and sd.keys.size() == 3 and sd.keys[0].on and not sd.keys[1].on, "game spec: its suits, its keys (suit on, others off)")
+	sd.keys[1].on = true
+	sd.keys[2].on = true
+	sd.keys[2].dir = "desc"
+	var sr: Array = HR.build(sd, spec)
+	_check(sr.size() == 3 and sr[1] == {"key": "field", "field": "cost", "dir": "asc"} and sr[2] == {"key": "named", "name": "value", "dir": "desc"}, "game spec: field and named keys go to the host")
+	_check(HR.clean_state({"keys": [{"name": "rank", "on": true}]}, spec).keys.size() == 3, "game spec: keys the game does not offer are dropped")
+	_check(HR.offered_keys({}).size() == 2 and HR.offered_keys({"keys": "x"}).size() == 2, "game spec: default keys are suit and rank")
+	_check(HR.load_state("../../etc/passwd").keys.size() == 2, "hand rule: odd game ids are safe")
+	# after leaving a game the engine must be its own host again (playing the next game against bots)
+	RTCManager.start_as_host()
+	RTCManager.reset()
+	_check(get_tree().get_multiplayer().is_server(), "after reset the player is an offline host again (can start another match)")
+	_check(Array(get_tree().get_multiplayer().get_peers()).is_empty(), "after reset there are no peers")
 	# build stamp
 	var BI = load("res://autoload/BuildInfo.gd")
 	_check(BI.label_text(BI.parse('{"commit": "ab12cd3+", "build": "261223.0014"}')) == "ab12cd3+ · 261223.0014" and BI.parse("junk") == {"commit": "dev", "build": "dev"} and BI.parse('{"commit": "a b\\n"}').commit == "ab", "build stamp: parsed, cleaned, falls back to dev")
 	var SE = load("res://addons/build_stamp/stamp_export.gd")
 	_check(SE.make_info("ab12cd3", {"year": 2026, "month": 12, "day": 3, "hour": 0, "minute": 14}) == {"commit": "ab12cd3", "build": "261203.0014"} and SE.make_info("", {"year": 2026, "month": 1, "day": 1, "hour": 23, "minute": 59}).commit == "nogit", "build stamp: build number from the export time, nogit fallback")
+	_check(SE.deploy_mode("DEPLOY_HOST=x\nDEPLOY_ON_EXPORT=1\n") == "web" and SE.deploy_mode("DEPLOY_ON_EXPORT=1\nDEPLOY_BRIDGE_ON_EXPORT=1") == "all" and SE.deploy_mode("DEPLOY_BRIDGE_ON_EXPORT=1") == "" and SE.deploy_mode("# DEPLOY_ON_EXPORT=1") == "" and SE.deploy_mode("") == "" and SE.deploy_mode("DEPLOY_ON_EXPORT=\"1\"  # on") == "web" and SE.deploy_mode("export DEPLOY_ON_EXPORT=1") == "web", "deploy: only an explicit DEPLOY_ON_EXPORT=1 deploys")
 	# invitation links and the about page
 	var S = load("res://autoload/Session.gd")
 	_check(S.parse_invite_query("?room=abc234") == {"room": "ABC234"} and S.parse_invite_query("?room=ABC234&server=wss%3A%2F%2Fb.example%2Fx") == {"room": "ABC234", "server": "wss://b.example/x"}, "invite: older readable form still accepted")
@@ -210,5 +250,41 @@ func _ready() -> void:
 	RTCManager._user_ice = []
 	RTCManager._bridge_ice = []
 	RTCManager._rebuild_ice()
+	# save games
+	var SG = load("res://scenes/save_game.gd")
+	var lg: Array = []
+	SG.log_call(lg, "tick", {"dt": 0.25})
+	SG.log_call(lg, "tick", {"dt": 0.25})
+	SG.log_call(lg, "action", {"seat": 1, "name": "x", "args": {}})
+	SG.log_call(lg, "tick", {"dt": 0.25})
+	_check(lg.size() == 3 and lg[0].n == 2 and not lg[1].has("n"), "save: identical ticks are run-length coded, other calls keep their order")
+	var sv: Dictionary = SG.make("hearts", "Hearts", {"players": [{"name": "A", "bot": false}, {"name": "B", "bot": true}], "seed": 5, "options": {}}, lg, {"1": "d"}, 2)
+	_check(SG.validate(sv) == "" and SG.validate(JSON.parse_string(SG.to_text(sv))) == "", "save: a made save validates, also after a JSON round trip")
+	_check(SG.parse(SG.to_text(sv)).has("calls") and SG.parse("nonsense").has("error") and SG.parse("[1]").has("error"), "save: parse")
+	var bad: Dictionary = sv.duplicate(true)
+	bad.calls.append({"f": "load", "d": {}})
+	_check(SG.validate(bad) != "", "save: only action/event/tick/config calls are accepted")
+	bad = sv.duplicate(true)
+	bad.start.players.append({"name": 5, "bot": false})
+	_check(SG.validate(bad) != "", "save: wrong player types rejected")
+	bad = sv.duplicate(true)
+	bad.calls[0]["n"] = 99999999
+	_check(SG.validate(bad) != "", "save: absurd repeat counts rejected")
+	bad = sv.duplicate(true)
+	bad.format = "x"
+	_check(SG.validate(bad) != "" and SG.validate({}) != "", "save: wrong format rejected")
+	var w: Dictionary = SG.write(sv)
+	_check(w.has("path") and SG.list_saves().any(func(e): return e.path == w.path), "save: written and listed")
+	var ul: Array = [{"f": "action", "d": {"seat": 1, "name": "select", "args": {}}}, {"f": "tick", "d": {"dt": 0.25}, "n": 3}, {"f": "action", "d": {"seat": 2, "name": "select", "args": {}}}, {"f": "action", "d": {"seat": 2, "name": "__reorder", "args": {}}}]
+	_check(SG.last_move(ul) == 2 and SG.last_move(ul, 1) == 0 and SG.last_move(ul, 3) == -1 and SG.moves_after(ul, 0) == 2 and SG.moves_after(ul, 2) == 1, "undo: last move ignores hand tidying; counts the moves that would be lost")
+	SG.delete(w.path)
+	SG.delete("user://other/../x.json")
+	_check(not SG.list_saves().any(func(e): return e.path == w.path), "save: deleted")
+	var DL = load("res://scenes/downloads.gd")
+	var dls: Array = DL.parse('{"android":{"file":"cardgamer.apk","size":47185920,"build":"261224.1200"},"linux":{"file":"../evil","size":1},"windows":{"file":"a b"},"mac":{"file":"x"}}', "https://g.example.org/play/index.html?j=abc")
+	_check(dls.size() == 1 and dls[0].url == "https://g.example.org/play/downloads/cardgamer.apk" and dls[0].text.begins_with("Android (APK) (45 MB)"), "downloads: only safe file names, link built from the page folder")
+	_check(DL.parse("x", "https://a.b/").is_empty() and DL.parse('{"android":{"file":"a.apk"}}', "file:///x").is_empty() and DL.folder("https://a.b") == "https://a.b/", "downloads: bad input ignored")
+	var SE2 = load("res://addons/build_stamp/stamp_export.gd")
+	_check(SE2.platform_of(PackedStringArray(["template_debug", "android", "arm64"])) == "android" and SE2.platform_of(PackedStringArray(["web"])) == "", "deploy: platform detection")
 	print("RESULT: %s" % ("PASS" if _fails == 0 else "%d FAILED" % _fails))
 	get_tree().quit(_fails)

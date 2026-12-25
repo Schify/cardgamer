@@ -7,12 +7,14 @@ extends Node
 # Autoload order matters: RTCManager, Net, GameEngine.
 
 signal batch_ready
+signal undo_asked(seat: int, name: String, lost: int)   # host: a player asks to take back their last move
 
 const MOD_DIRS := ["res://games", "user://mods"]
 const CORE_FILES := ["res://lua/json.lua", "res://lua/cg_core.lua"]
 const PT := preload("res://scenes/pack_transfer.gd")
 const ModMeta := preload("res://scenes/mod_meta.gd")
 const RoomState := preload("res://scenes/room_state.gd")
+const SaveGame := preload("res://scenes/save_game.gd")
 const TICK_SEC := 0.25
 const GRACE_SEC := 20.0   # a dropped player's seat is held this long before a bot takes over
 
@@ -24,6 +26,7 @@ var view: Node = null           # TableView registers itself here
 var queue: Array = []           # op batches waiting for the view: [{ops, digest}]
 
 var mod_id := ""                # the running game (host)
+var game_id := ""               # the running game's id on every device (used to remember per-game choices)
 var mod_name := ""
 var match_seats := 0            # count and options of the running match, reused by Restart (host)
 var match_options := {}
@@ -32,6 +35,12 @@ var bot_pace := "normal"        # host setting; see BOT_PACE
 const BOT_PACE := {"slow": 1.2, "normal": 0.6, "fast": 0.2, "instant": 0.0}
 
 var _vm: LuaVM
+var _log: Array = []            # every state-changing call to Lua since the start: [{f, d, n}]   (host; this is the save game)
+var _start_args := {}           # what `start` was called with                                                      (host)
+var _replaying := false
+var _mod := {}                  # the running game's mod.json entry (host), to rebuild the game for undo
+var _undo_ask := {}             # pending request {seat, at}                (host)
+var _undo_last := {}            # peer -> msec of their last request        (host)
 var _peer_seat := {}            # peer id -> seat   (host only)
 var _seat_peer := {}            # seat -> peer id   (host only; bots have none)
 var _tick_acc := 0.0
@@ -70,6 +79,72 @@ func list_mods() -> Array:
 	return out
 
 # ---------- host: start a match ----------
+# A fresh Lua VM with the core and the game loaded. "" or an error text.
+func _boot(mod: Dictionary) -> String:
+	_vm = LuaVM.new()
+	for f in CORE_FILES:
+		var err := _vm.run(FileAccess.get_file_as_string(f))
+		if err != "":
+			return "Lua core failed: " + err
+	var files := {}
+	for f in mod.get("files", ["game.lua"]):
+		files[f] = FileAccess.get_file_as_string("%s/%s" % [mod.dir, f])
+	var loaded := _call("load", {"files": files, "entry": mod.get("entry", "game.lua")})
+	if not loaded.get("ok", false):
+		return "Mod failed to load: %s" % loaded.get("error", "?")
+	return ""
+
+# ---------- save games ----------
+# The save is the record of every call the host made to the game (see SaveGame). Host only.
+func can_save() -> bool:
+	return multiplayer.is_server() and active and _vm != null and not _start_args.is_empty()
+
+func make_save() -> Dictionary:
+	if not can_save():
+		return {}
+	var digests := {}
+	for seat in seat_count:
+		for b in _call("view", {"seat": seat + 1}).get("batches", []):
+			digests[str(seat + 1)] = str(b.digest)
+	return SaveGame.make(mod_id, mod_name, _start_args, _log, digests, match_seats)
+
+# Host: continue a saved game. The people here take the saved human seats in the order they joined (host first);
+# human seats nobody takes are treated as players who left (a bot takes over where the game has one).
+func load_save(data: Dictionary) -> String:
+	if not multiplayer.is_server():
+		return "Only the host can load a game"
+	if not LuaVM.available():
+		return "Install the Lua GDExtension addon on the host (clients don't need it)"
+	var bad := SaveGame.validate(data)
+	if bad != "":
+		return bad
+	var mod := {}
+	for m in list_mods():
+		if m.id == str(data.game):
+			mod = m
+	if mod.is_empty():
+		return "This save is for the game '%s', which is not installed" % data.game
+	var humans: Array = [1]
+	var peers := Array(multiplayer.get_peers())
+	peers.sort()
+	humans.append_array(peers)
+	var seats: Array = []
+	var next := 0
+	for p in data.start.players:
+		if p.bot:
+			seats.append({"name": p.name, "bot": true, "peer": 0})
+		elif next < humans.size():
+			seats.append({"name": p.name, "bot": false, "peer": humans[next]})
+			next += 1
+		else:
+			seats.append({"name": p.name, "bot": false, "peer": 0})
+	if next < humans.size():
+		return "This game has %d human seats but %d people are here" % [next, humans.size()]
+	var err := _boot(mod)
+	if err != "":
+		return err
+	return _launch(mod, data.start.options, seats, int(data.start.seed), data.calls, data.digests)
+
 # Returns "" on success or an error text. Works offline too (you + bots).
 func start_match(want_id: String, want_seats := 0, want_options := {}) -> String:
 	if not multiplayer.is_server():
@@ -93,17 +168,9 @@ func start_match(want_id: String, want_seats := 0, want_options := {}) -> String
 	var n: int = pc.n
 	var options := ModMeta.normalize_options(mod, want_options)
 
-	_vm = LuaVM.new()
-	for f in CORE_FILES:
-		var err := _vm.run(FileAccess.get_file_as_string(f))
-		if err != "":
-			return "Lua core failed: " + err
-	var files := {}
-	for f in mod.get("files", ["game.lua"]):
-		files[f] = FileAccess.get_file_as_string("%s/%s" % [mod.dir, f])
-	var loaded := _call("load", {"files": files, "entry": mod.get("entry", "game.lua")})
-	if not loaded.get("ok", false):
-		return "Mod failed to load: %s" % loaded.get("error", "?")
+	var berr := _boot(mod)
+	if berr != "":
+		return berr
 
 	# candidates: the humans in the order they joined (host first), then bots. The script may reorder them (game.seating).
 	var cand: Array = []
@@ -119,25 +186,39 @@ func start_match(want_id: String, want_seats := 0, want_options := {}) -> String
 	var order: Array = plan.get("order", [])
 	if order.size() != n:
 		return "The game could not seat the players"
+	var seats: Array = []
+	for i in n:
+		seats.append(cand[int(order[i]) - 1])
+	return _launch(mod, options, seats, randi(), [], {})
+	return ""
+
+# Seat the players and start (calls = []) or restore (calls = a saved log) the match. seats are in seat order:
+# [{name, bot, peer}]. Returns "" or an error text.
+func _launch(mod: Dictionary, options: Dictionary, seats: Array, seed: int, calls: Array, digests: Dictionary) -> String:
+	var want_id := str(mod.id)
+	var n := seats.size()
+	var peers := Array(multiplayer.get_peers())
+	_mod = mod
 	mod_id = want_id
 	mod_name = str(mod.get("name", want_id))
 	match_seats = n
 	match_options = options
-
 	_peer_seat.clear()
 	_seat_peer.clear()
 	_token_seat.clear()
 	_barred.clear()
 	_grace.clear()
+	_log.clear()
+	_tick_acc = 0.0
 	var players: Array = []
 	var names: Array = []
 	var seat_of_peer := {}
 	for i in n:
 		var seat := i + 1
-		var c: Dictionary = cand[int(order[i]) - 1]
+		var c: Dictionary = seats[i]
 		players.append({"name": c.name, "bot": c.bot})
 		names.append(c.name)
-		if not c.bot:
+		if not c.bot and int(c.peer) != 0:
 			_peer_seat[c.peer] = seat
 			_seat_peer[seat] = c.peer
 			seat_of_peer[c.peer] = seat
@@ -151,12 +232,45 @@ func start_match(want_id: String, want_seats := 0, want_options := {}) -> String
 	for pid in AssetStore.packs:
 		if str(AssetStore.packs[pid].path) == str(mod.dir) and not pack_ids.has(pid):
 			pack_ids.append(pid)
-	var info := {"n": n, "names": names, "seat_of_peer": seat_of_peer, "packs": AssetStore.describe(pack_ids)}
+	var info := {"n": n, "names": names, "seat_of_peer": seat_of_peer, "packs": AssetStore.describe(pack_ids), "game": want_id}
 	_info = info
 	_begin(info)
 	for peer in peers:
 		_begin_remote.rpc_id(peer, _info_for(peer))
-	_dispatch(_call("start", {"players": players, "seed": randi(), "options": options}))
+	_start_args = {"players": players, "seed": seed, "options": options}
+	if calls.is_empty():
+		_dispatch(_call("start", _start_args))
+		return ""
+	# restoring: run the saved calls on the fresh game; nobody sees the ops, everybody gets a snapshot afterwards
+	var err := _replay(calls)
+	if err != "":
+		return err
+	for seat in n:
+		var res := _call("view", {"seat": seat + 1})
+		for b in res.get("batches", []):
+			if digests.has(str(seat + 1)) and str(digests[str(seat + 1)]) != str(b.digest):
+				return "This save no longer plays back the same (the game or the engine changed since it was saved)"
+		_dispatch(res)
+	# human seats nobody is sitting in: handled like players who did not come back
+	for i in n:
+		if not seats[i].bot and int(seats[i].peer) == 0:
+			_dispatch(_call("event", {"name": "disconnect", "seat": i + 1}))
+	return ""
+
+func _replay(calls: Array) -> String:
+	_replaying = true
+	var r := _call("start", _start_args)
+	if r.has("error"):
+		_replaying = false
+		return "Replay failed: " + str(r.error)
+	for e in calls:
+		for k in int(e.get("n", 1)):
+			var res := _call(str(e.f), e.d)
+			if res.has("error"):
+				_replaying = false
+				return "Replay failed: " + str(res.error)
+	_replaying = false
+	_log = calls.duplicate(true)
 	return ""
 
 # What one player is told when a match starts: the match, and which seat is THEIRS. The host says it outright;
@@ -170,6 +284,7 @@ func _begin(info: Dictionary) -> void:
 	active = true
 	seat_count = int(info.n)
 	seat_names = info.names
+	game_id = str(info.get("game", "")).left(48)
 	local_seat = int(info.seat) if info.has("seat") else int(info.seat_of_peer.get(multiplayer.get_unique_id(), 0))
 	print("[match] seat %d of %d (connection id %d)" % [local_seat, seat_count, multiplayer.get_unique_id() if multiplayer.multiplayer_peer != null else 0])
 	if local_seat < 1 or local_seat > seat_count:
@@ -198,6 +313,7 @@ func _reset_match() -> void:
 	_peer_seat.clear()
 	_seat_peer.clear()
 	_grace.clear()
+	_undo_ask = {}
 	room = {"rows": [], "game": {}}
 	_pack_want.clear()
 	_pack_rx.clear()
@@ -567,8 +683,13 @@ func _process(delta: float) -> void:
 			_grace.erase(seat)
 			_dispatch(_call("event", {"name": "disconnect", "seat": seat}))
 	_tick_acc += delta
-	if _tick_acc >= TICK_SEC:
-		_dispatch(_call("tick", {"dt": _tick_acc}))
+	# fixed steps (not "however long the frame was") so a saved game replays exactly
+	var steps := 0
+	while _tick_acc >= TICK_SEC and steps < 8:
+		_tick_acc -= TICK_SEC
+		steps += 1
+		_dispatch(_call("tick", {"dt": TICK_SEC}))
+	if _tick_acc > TICK_SEC:
 		_tick_acc = 0.0
 
 func _on_peer_left(id: int) -> void:
@@ -585,8 +706,100 @@ func _on_peer_left(id: int) -> void:
 	_dispatch(_call("event", {"name": "away", "seat": seat}))
 
 func _call(fn: String, data: Dictionary) -> Dictionary:
+	if not _replaying and active and SaveGame.LOGGED.has(fn):
+		SaveGame.log_call(_log, fn, data)
 	var raw := _vm.rpc(fn, JSON.stringify(data))
 	var parsed = JSON.parse_string(raw)
 	if parsed is Dictionary:
 		return parsed
 	return {"error": "bad reply from Lua: " + raw.left(200), "batches": [], "log": []}
+
+# ---------- undo ----------
+# Taking a move back means rebuilding the game from the saved record without that move and everything after it.
+# The host decides: the host's own menu undoes at once, a player's request waits for the host's yes.
+const UNDO_ASK_GAP_MS := 5000
+
+# Where in the log the last move (of this seat, or of anybody with seat 0) is, and how many moves would go with it.
+func undo_info(seat := 0) -> Dictionary:
+	var idx := SaveGame.last_move(_log, seat)
+	if idx < 0:
+		return {"index": -1, "lost": 0}
+	return {"index": idx, "lost": SaveGame.moves_after(_log, idx)}
+
+func can_undo(seat := 0) -> bool:
+	return multiplayer.is_server() and active and _vm != null and not _mod.is_empty() and int(undo_info(seat).index) >= 0
+
+# Host. "" or an error text.
+func undo(seat := 0, who := "The host") -> String:
+	if not multiplayer.is_server() or not active or _vm == null or _mod.is_empty():
+		return "Only the host can undo"
+	var info := undo_info(seat)
+	if int(info.index) < 0:
+		return "There is no move to take back"
+	var keep: Array = _log.slice(0, int(info.index))
+	var err := _boot(_mod)
+	if err != "":
+		return err
+	_tick_acc = 0.0
+	err = _replay(keep)
+	if err != "":
+		return err
+	for i in _start_args.players.size():
+		if not _start_args.players[i].bot and not _seat_peer.has(i + 1):
+			_dispatch(_call("event", {"name": "away" if _grace.has(i + 1) else "disconnect", "seat": i + 1}))
+	var text := "%s took back %s" % [who, "a move" if int(info.lost) <= 1 else "%d moves" % int(info.lost)]
+	for s in seat_count:
+		_dispatch(_call("view", {"seat": s + 1}))
+	for peer in Array(multiplayer.get_peers()):
+		_undone.rpc_id(peer, text)
+	_undone(text)
+	return ""
+
+@rpc("authority", "call_remote", "reliable")
+func _undone(text: String) -> void:
+	if view != null and view.has_method("_toast"):
+		view._toast(text, Color.WHITE)
+
+# A player asks the host to take back their last move.
+func request_undo() -> void:
+	if not active or multiplayer.is_server():
+		return
+	_req_undo.rpc_id(1)
+
+@rpc("any_peer", "call_remote", "reliable")
+func _req_undo() -> void:
+	if not multiplayer.is_server() or not active:
+		return
+	var peer := multiplayer.get_remote_sender_id()
+	var seat: int = _peer_seat.get(peer, 0)
+	var now := Time.get_ticks_msec()
+	if seat == 0 or (not _undo_ask.is_empty() and now - int(_undo_ask.get("at", 0)) < 60000) or now - int(_undo_last.get(peer, -UNDO_ASK_GAP_MS)) < UNDO_ASK_GAP_MS:
+		_undo_answer.rpc_id(peer, "Not now: the host is busy with another request, try again in a moment")
+		return
+	_undo_last[peer] = now
+	var info := undo_info(seat)
+	if int(info.index) < 0:
+		_undo_answer.rpc_id(peer, "You have no move to take back")
+		return
+	_undo_ask = {"seat": seat, "at": now}
+	undo_asked.emit(seat, str(seat_names[seat - 1]), int(info.lost))
+
+# Host: the answer to a request raised through undo_asked.
+func answer_undo(allow: bool) -> void:
+	if _undo_ask.is_empty():
+		return
+	var seat := int(_undo_ask.seat)
+	_undo_ask = {}
+	var peer: int = _seat_peer.get(seat, 0)
+	if not allow:
+		if peer != 0:
+			_undo_answer.rpc_id(peer, "The host said no")
+		return
+	var err := undo(seat, str(seat_names[seat - 1]))
+	if err != "" and peer != 0:
+		_undo_answer.rpc_id(peer, err)
+
+@rpc("authority", "call_remote", "reliable")
+func _undo_answer(text: String) -> void:
+	if view != null and view.has_method("_toast"):
+		view._toast(text, Color(1, 0.8, 0.5))

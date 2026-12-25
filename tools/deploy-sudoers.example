@@ -1,0 +1,2 @@
+# On the Pi: sudo visudo -f /etc/sudoers.d/cardgamer-deploy   (replace pi by your user)
+pi ALL=(root) NOPASSWD: /usr/bin/install -m 755 /tmp/cardgamer-bridge /usr/local/bin/cardgamer-bridge, /usr/bin/systemctl restart cardgamer-bridge

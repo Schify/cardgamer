@@ -64,3 +64,16 @@ the wrong place to save effort.
     cargo clippy --all-targets -- -D warnings
 
 Audit steps are in `AUDIT.md`.
+
+## Running the fuzzer
+Needs a nightly Rust and a PC (x86_64 or aarch64 Linux or macOS); it does not run on a 32-bit Pi.
+
+    rustup toolchain install nightly
+    cargo install cargo-fuzz
+    cd bridge-rs
+    mkdir -p fuzz/corpus/parse && cp fuzz/seeds/* fuzz/corpus/parse/
+    cargo +nightly fuzz run parse -- -max_total_time=600      # ten minutes; Ctrl+C stops it
+    cargo +nightly fuzz cmin parse                            # (optional) shrink the corpus
+
+A crash is saved under `fuzz/artifacts/parse/`; replay it with `cargo +nightly fuzz run parse fuzz/artifacts/parse/<file>`.
+The seeds are valid messages: the fuzzer mutates them, which finds far more than random bytes would.

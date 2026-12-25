@@ -59,6 +59,7 @@ func _ready() -> void:
 	_build_hud()
 	get_viewport().size_changed.connect(_relayout_all)
 	GameEngine.batch_ready.connect(_pull)
+	GameEngine.undo_asked.connect(_on_undo_asked)
 	Session.status.connect(_on_net_status)
 	_pull()
 
@@ -92,11 +93,12 @@ func _apply(o: Dictionary) -> void:
 		"reveal": _op_reveal(o)
 		"conceal": _op_conceal(o)
 		"order": _op_order(o)
+		"handrule": _host_has_rule = not (o.get("rule", []) as Array).is_empty()
 		"destroy": _op_destroy(o); _panels_dirty = true
 		"var": vars[o.key] = o.value; _refresh_scores()
 		"pvar": _player(int(o.seat)).get_or_add("vars", {})[o.key] = o.value; _refresh_scores(); _panels_dirty = true
 		"points": _player(int(o.seat))["points"] = int(o.points); _refresh_scores(); _panels_dirty = true
-		"stage": _stage = str(o.get("label", o.name))
+		"stage": _stage = str(o.get("label", o.name)); _send_saved_rule.call_deferred()
 		"prompt": _op_prompt(o); _panels_dirty = true
 		"playable": _op_playable(o)
 		"buttons": _op_buttons(o)
@@ -132,6 +134,101 @@ func has_log() -> bool:
 	return _log_on
 
 var _log_open: Node = null
+# ---- arranging one's own hand
+var _hand_btn: Button
+var _host_has_rule := false
+var _rule_sent := false
+const REORDER_RADIUS := 280.0
+
+func _can_reorder(zname: String) -> bool:
+	if finished or zname == "" or not zones.has(zname):
+		return false
+	var d: Dictionary = zones[zname].def
+	return int(d.get("owner", 0)) == GameEngine.local_seat and str(d.get("visible", "")) == "owner" and d.get("reorder", true) != false
+
+# a small button at the right end of my hand opens the arrange panel
+func _place_hand_button(zname: String) -> void:
+	if not _can_reorder(zname):
+		if _hand_btn != null:
+			_hand_btn.visible = false
+		return
+	if _hand_btn == null:
+		_hand_btn = Button.new()
+		_hand_btn.text = "⇅"
+		_hand_btn.tooltip_text = "Arrange my hand"
+		_hand_btn.focus_mode = Control.FOCUS_NONE
+		_hand_btn.modulate = Color(1, 1, 1, 0.65)
+		_hand_btn.pressed.connect(open_sort)
+		_hud_layer.add_child(_hand_btn)
+	var g: CardGroup = zones[zname].group
+	var ui := _ui()
+	var side := 40.0 * ui
+	_hand_btn.add_theme_font_size_override("font_size", int(18.0 * ui))
+	_hand_btn.custom_minimum_size = Vector2(side, side)
+	_hand_btn.size = Vector2(side, side)
+	var right := g.global_position.x
+	var half := 0.0
+	for c in g.cards:
+		var card := c as Card
+		var w := 100.0 * _unit() * 0.15
+		var sp := card.get_node_or_null("Sprite2D") as Sprite2D
+		if sp != null and sp.texture != null:
+			w = sp.texture.get_size().x * card.scale_factor
+		right = maxf(right, g.to_global(card.anchor_position).x + w * 0.5)
+		half = maxf(half, w)
+	var vp := _vp()
+	_hand_btn.position = Vector2(clampf(right + 6.0 * ui, 0.0, vp.x - side), clampf(g.global_position.y - side * 0.6, 0.0, vp.y - side))
+	_hand_btn.visible = not finished and zones[zname].uids.size() > 0
+
+func has_own_hand() -> bool:
+	for n in zones:
+		if _can_reorder(n):
+			return true
+	return false
+
+# what the game offers for arranging my hand (the Lua zone option `arrange`), {} when it says nothing
+func arrange_spec() -> Dictionary:
+	for n in zones:
+		if _can_reorder(n):
+			var a = zones[n].def.get("arrange")
+			return a if a is Dictionary else {}
+	return {}
+
+# suits of the cards I know (for the sort panel)
+func seen_suits() -> Array:
+	var out: Array = []
+	for uid in ident:
+		var sv = ident[uid].get("suit")
+		if sv is String and not out.has(sv):
+			out.append(sv)
+	return out
+
+func send_sort_rule(rule: Array, once := false) -> void:
+	GameEngine.submit("__sortrule", {"rule": rule})
+	if once:   # sort now, but do not keep sorting new cards
+		GameEngine.submit("__sortrule", {"rule": []})
+
+func open_sort() -> void:
+	if not has_own_hand():
+		return
+	var layer := CanvasLayer.new()
+	layer.layer = 31
+	add_child(layer)
+	var p: Control = load("res://scenes/sort_panel.gd").new()
+	p.view = self
+	p.closed.connect(layer.queue_free)
+	layer.add_child(p)
+
+# the first time this match is on screen: a rule the player chose earlier is sent to the host
+func _send_saved_rule() -> void:
+	if _rule_sent or not has_own_hand():
+		return
+	_rule_sent = true
+	var H := load("res://scenes/hand_rule.gd")
+	var spec := arrange_spec()
+	if not _host_has_rule and H.has_saved(GameEngine.game_id):
+		GameEngine.submit("__sortrule", {"rule": H.build(H.load_state(GameEngine.game_id, spec), spec)})
+
 func open_log() -> void:
 	if not _log_on or (_log_open != null and is_instance_valid(_log_open)):
 		return
@@ -300,6 +397,17 @@ func _op_buttons(o: Dictionary) -> void:
 		_hud_buttons.add_child(btn)
 	_hud_sig = ""          # re-measure the HUD next frame
 
+# Host: a player asks to take their last move back. Nothing happens without the host's yes.
+func _on_undo_asked(seat: int, pname: String, lost: int) -> void:
+	var dlg := ConfirmationDialog.new()
+	dlg.dialog_text = "%s asks to take back their last move.%s\nAllow it?" % [pname, "" if lost <= 1 else " (%d moves, theirs and the ones after, would be taken back)" % lost]
+	dlg.confirmed.connect(func(): GameEngine.answer_undo(true))
+	dlg.canceled.connect(func(): GameEngine.answer_undo(false))
+	dlg.confirmed.connect(dlg.queue_free)
+	dlg.canceled.connect(dlg.queue_free)
+	add_child(dlg)
+	dlg.popup_centered()
+
 func _press_button(id: String, confirm_text: String) -> void:
 	if confirm_text == "":
 		GameEngine.submit("__button", {"id": id})
@@ -313,6 +421,8 @@ func _press_button(id: String, confirm_text: String) -> void:
 	dlg.popup_centered()
 
 func _op_end(o: Dictionary) -> void:
+	if _hand_btn != null:
+		_hand_btn.visible = false
 	finished = true
 	for uid in cards:
 		_apply_hint(uid)
@@ -353,9 +463,17 @@ func digest() -> String:
 	var out := ""
 	for n in names:
 		var ids: Array = []
+		var all_known := true
 		for u in zones[n].uids:
-			ids.append(str(u))
-		out += "%s=%s;" % [n, ",".join(ids)]
+			ids.append(int(u))
+			if not ident.has(int(u)):
+				all_known = false
+		if not all_known:
+			ids.sort()          # somebody else's hand: only who is in it counts, not the order (it is private)
+		var strs: Array = []
+		for u in ids:
+			strs.append(str(u))
+		out += "%s=%s;" % [n, ",".join(strs)]
 	return out
 
 func _check_digest(d: String) -> void:
@@ -545,12 +663,13 @@ func _relayout(zname: String) -> void:
 		var c: Card = cards[uid]
 		if c.get_parent() != g:
 			g.move_card(c)
-		c.drag_enabled = shown and _may_touch(d, owner)
+		c.drag_enabled = shown and (_may_touch(d, owner) or _can_reorder(zname))
 		list.append(c)
 	g.cards = list
 	for i in list.size():
 		g.move_child(list[i], i)
 	g.layout_cards()
+	_place_hand_button(zname)
 
 func _may_touch(d: Dictionary, owner: int) -> bool:
 	if finished:
@@ -589,16 +708,44 @@ func card_dropped(card: Card) -> void:
 		return
 	var best := ""
 	var best_d := DROP_RADIUS * _unit()
+	var from: String = card_zone.get(card.id, "")
 	for zname in zones:
 		var d: Dictionary = zones[zname].def
-		if d.get("drop") == null:
+		if d.get("drop") == null or zname == from:
 			continue
 		var dist: float = zones[zname].group.global_position.distance_to(card.global_position)
 		if dist < best_d:
 			best_d = dist
 			best = zname
+	if _can_reorder(from):
+		var dh: float = zones[from].group.global_position.distance_to(card.global_position)
+		if dh < REORDER_RADIUS * _unit() and (best == "" or dh < best_d):
+			_reorder_drop(from, card)
+			return
 	if best != "":
-		GameEngine.submit(str(zones[best].def.drop), {"card": card.id, "zone": best, "from": card_zone.get(card.id, "")})
+		GameEngine.submit(str(zones[best].def.drop), {"card": card.id, "zone": best, "from": from})
+
+# a card of my own hand was dropped on the hand: it goes where it was let go, and the host is told
+func _reorder_drop(zname: String, card: Card) -> void:
+	var z: Dictionary = zones[zname]
+	var g: CardGroup = z.group
+	var x: float = g.to_local(card.global_position).x
+	var others: Array = []
+	for u in z.uids:
+		if int(u) != card.id:
+			others.append(int(u))
+	var idx := 0
+	for u in others:
+		if g.to_local((cards[u] as Card).global_position).x < x:
+			idx += 1
+	others.insert(idx, card.id)
+	var cur: Array = []
+	for u in z.uids:
+		cur.append(int(u))
+	if others != cur:
+		z.uids = others
+		GameEngine.submit("__reorder", {"zone": zname, "uids": others})
+	_relayout(zname)
 
 # ---------------------------------------------------------------- HUD
 func _on_net_status(text: String, final: bool) -> void:
@@ -644,7 +791,7 @@ func _build_hud() -> void:
 	_hud_copy.text = "Copy rejoin code"
 	_hud_copy.visible = Session.room_code != ""
 	_hud_copy.pressed.connect(func():
-		DisplayServer.clipboard_set(Session.rejoin_code())
+		load("res://scenes/clip.gd").copy(Session.rejoin_code())
 		_toast("Rejoin code copied. Keep it secret: it lets its holder take your seat.", Color.WHITE))
 	hud.add_child(_hud_copy)
 	_hud_menu = Button.new()

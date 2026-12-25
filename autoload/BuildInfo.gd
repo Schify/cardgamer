@@ -4,7 +4,8 @@ extends Node
 # plugin (addons/build_stamp), which writes them into the exported copy of build_info.json. A run from the
 # editor reads git directly; a clean tree shows the plain hash, a "+" means uncommitted changes.
 
-const PATH := "res://build_info.json"
+const PATH := "res://build_info.json"          # placeholder in the project (dev / dev)
+const STAMP_PATH := "res://build_stamp.json"   # written into exports by addons/build_stamp; wins when present
 
 var commit := "dev"
 var build := "dev"
@@ -41,7 +42,8 @@ static func git_commit() -> String:
 	return h
 
 func _ready() -> void:
-	var info := parse(FileAccess.get_file_as_string(PATH)) if FileAccess.file_exists(PATH) else {"commit": "dev", "build": "dev"}
+	var src := STAMP_PATH if FileAccess.file_exists(STAMP_PATH) else PATH
+	var info := parse(FileAccess.get_file_as_string(src)) if FileAccess.file_exists(src) else {"commit": "dev", "build": "dev"}
 	if OS.has_feature("editor") and info.commit == "dev":
 		var g := git_commit()
 		if g != "":

@@ -23,6 +23,12 @@ var _page := "home"                 # where the user navigated to
 var _shown := ""
 var _connecting := false
 const ModMeta := preload("res://scenes/mod_meta.gd")
+const Clip := preload("res://scenes/clip.gd")
+const SaveGame := preload("res://scenes/save_game.gd")
+const Downloads := preload("res://scenes/downloads.gd")
+var _app_btn: Button
+var _app_box: VBoxContainer
+var _saves_box: VBoxContainer
 const RoomState := preload("res://scenes/room_state.gd")
 var _head_name: Control
 var _bots_pick: Dictionary          # {box, games, info, seats}
@@ -44,6 +50,8 @@ var _turn_pass: LineEdit
 var _rejoin_copy: Button
 var _invite_btn: Button
 var _code_btn: Button
+var _server_paste: Control
+var _status_copy: Button
 var _about_packs: Label
 var _man_box: VBoxContainer       # host: the whole add-a-player block, in the lobby
 var _lobby_ready: CheckButton
@@ -72,6 +80,11 @@ func _ready():
 	status.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	status.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	_col.add_child(status)
+	_status_copy = Button.new()
+	_status_copy.text = "Copy this message"
+	_status_copy.visible = false
+	_status_copy.pressed.connect(func(): Clip.copy(status.text))
+	_col.add_child(_status_copy)
 	name_edit.placeholder_text = "your name"
 	name_edit.text = Session.player_name
 	name_edit.text_changed.connect(func(t2): Session.set_player_name(t2))
@@ -88,6 +101,9 @@ func _ready():
 	_build_connecting()
 	_build_lobby()
 	_build_about()
+	_build_saves()
+	_build_app()
+	_fetch_downloads()
 	RTCManager.manual_blob_ready.connect(_on_blob)
 
 	get_viewport().size_changed.connect(_fit)
@@ -265,6 +281,20 @@ func _need_webrtc() -> bool:
 	return false
 
 # the coordination server to use: what the player typed (ws:// or wss:// only), else the default
+# the room this lobby page is about: the one we host, or the one we joined
+func _current_room() -> String:
+	return Session.hosting_room if RTCManager.is_host else Session.room_code
+
+# a "Paste" button for a one-line box (the browser's own paste into the canvas is unreliable)
+func _paste_for(parent: Control, edit: LineEdit) -> void:
+	_button(parent, "Paste into the box above", func():
+		Clip.paste(func(text: String, ok: bool):
+			if ok:
+				edit.text = text.strip_edges().left(300)
+				edit.text_changed.emit(edit.text)
+			else:
+				status.text = "The browser did not allow reading the clipboard. Click in the box and press Ctrl+V (Cmd+V) instead."))
+
 # The standard server: bridge.<this site> in the web build, otherwise the built-in address.
 func _standard_server() -> String:
 	var d := Session.default_bridge()
@@ -292,6 +322,8 @@ func _build_home() -> void:
 		Session.rejoin()
 		_apply(false))
 	_button(p, "Settings (cards, sound, display)", func(): get_tree().change_scene_to_file("res://scenes/settings.tscn"))
+	_app_btn = _button(p, "Get the app", func(): _goto("app"))
+	_app_btn.visible = false
 	_button(p, "Sandbox (no rules)", func(): Net.start_game())
 	_button(p, "About and licenses", func(): _goto("about"))
 
@@ -299,6 +331,7 @@ func _build_bots() -> void:
 	var p := _page_box("bots")
 	_bots_pick = _make_picker(p)
 	_button(p, "Start", func(): _start_from(_bots_pick))
+	_button(p, "Load saved game…", func(): _goto("saves"))
 	_button(p, "Back", func(): _goto("home"))
 
 func _build_online() -> void:
@@ -307,6 +340,7 @@ func _build_online() -> void:
 		if not _need_webrtc():
 			return
 		_connecting = true
+		Session.hosting_room = ""   # never show or copy the code of an earlier room
 		RTCManager.start_as_host()
 		RTCManager.try_coordination_host(_url())
 		_apply(false))
@@ -314,6 +348,7 @@ func _build_online() -> void:
 	code.placeholder_text = "room code"
 	p.add_child(code)
 	_wide(code)
+	_paste_for(p, code)
 	_button(p, "Join this room", func():
 		if not _need_webrtc():
 			return
@@ -329,8 +364,11 @@ func _build_online() -> void:
 	_server_edit.visible = false
 	p.add_child(_server_edit)
 	_wide(_server_edit)
+	_paste_for(p, _server_edit)
+	_server_paste = p.get_child(p.get_child_count() - 1)
+	_server_paste.visible = false
 	_turn_url = LineEdit.new()
-	_turn_url.placeholder_text = "relay (optional): turn:example.com:3478"
+	_turn_url.placeholder_text = "own relay (optional; the bridge normally provides one)"
 	_turn_url.text = Session.turn_url
 	_turn_user = LineEdit.new()
 	_turn_user.placeholder_text = "relay user"
@@ -346,7 +384,7 @@ func _build_online() -> void:
 		_wide(e)
 	srv.pressed.connect(func():
 		var v := not _server_edit.visible
-		for e in [_server_edit, _turn_url, _turn_user, _turn_pass]:
+		for e in [_server_edit, _server_paste, _turn_url, _turn_user, _turn_pass]:
 			e.visible = v)
 	p.add_child(HSeparator.new())
 	var toggle := _button(p, "I have a rejoin code…", func(): pass)
@@ -356,6 +394,7 @@ func _build_online() -> void:
 	rejoin_edit.placeholder_text = "paste it here (ROOM~SECRET)"
 	_rejoin_box.add_child(rejoin_edit)
 	_wide(rejoin_edit)
+	_paste_for(_rejoin_box, rejoin_edit)
 	_button(_rejoin_box, "Rejoin with this code", func():
 		if Session.apply_rejoin_code(rejoin_edit.text, _url()):
 			_connecting = true
@@ -383,8 +422,12 @@ func _code_box(parent: Control, editable: bool, hint: String) -> TextEdit:
 	_count_code(t)
 	if editable:
 		_button(parent, "Paste from clipboard", func():
-			t.text = DisplayServer.clipboard_get()
-			_count_code(t))
+			Clip.paste(func(text: String, ok: bool):
+				if ok:
+					t.text = text
+					_count_code(t)
+				else:
+					status.text = "The browser did not allow reading the clipboard. Click in the box and press Ctrl+V (Cmd+V) instead."))
 	return t
 
 func _count_code(t: TextEdit) -> void:
@@ -428,7 +471,7 @@ func _build_manual_join() -> void:
 		_set_code(_man_offer, "")
 		_man_offer.placeholder_text = "preparing (a few seconds)…")
 	_man_offer = _code_box(p, false, "your code appears here")
-	_button(p, "Copy my code", func(): DisplayServer.clipboard_set(_man_offer.text))
+	_button(p, "Copy my code", func(): Clip.copy(_man_offer.text); status.text = "Code copied (%d characters)" % _man_offer.text.length())
 	_note(p, "2. Paste the host's reply here.")
 	_man_reply_in = _code_box(p, true, "paste the host's reply")
 	_button(p, "Connect", func():
@@ -455,7 +498,7 @@ func _build_manual_host(p: Control) -> void:
 		else:
 			_man_out.placeholder_text = "preparing (a few seconds)…")
 	_man_out = _code_box(_man_box, false, "the reply appears here")
-	_button(_man_box, "Copy reply", func(): DisplayServer.clipboard_set(_man_out.text))
+	_button(_man_box, "Copy reply", func(): Clip.copy(_man_out.text); status.text = "Reply copied (%d characters)" % _man_out.text.length())
 
 func _on_blob(_id: int, role: String, blob: String) -> void:
 	if role == "offer":
@@ -491,17 +534,105 @@ func _build_lobby() -> void:
 	_lobby_wait = _note(p, "Waiting for the host to start the game…")
 	_lobby_pick = _make_picker(p)
 	_button(_lobby_pick.box, "Start game", func(): _start_from(_lobby_pick))
+	_button(_lobby_pick.box, "Load saved game…", func(): _goto("saves"))
 	_rejoin_copy = _button(p, "Copy rejoin code", func():
-		DisplayServer.clipboard_set(Session.rejoin_code())
+		Clip.copy(Session.rejoin_code())
 		status.text = "Rejoin code copied (keep it secret)")
 	_invite_btn = _button(p, "Copy invite link", func():
 		var srv := Session.bridge_url if Session.bridge_url != _standard_server() else ""
-		DisplayServer.clipboard_set(Session.make_invite_link(Session.page_base_url(), Session.hosting_room if RTCManager.is_host else Session.room_code, srv))
-		status.text = "Invite link copied. Anyone with it can ask to join this room.")
+		var link := Session.make_invite_link(Session.page_base_url(), _current_room(), srv)
+		Clip.copy(link)
+		status.text = "Invite link copied for room %s. Anyone with it can ask to join this room." % _current_room())
 	_code_btn = _button(p, "Copy room code", func():
-		DisplayServer.clipboard_set(Session.hosting_room if RTCManager.is_host else Session.room_code)
-		status.text = "Room code copied")
+		Clip.copy(_current_room())
+		status.text = "Room code copied: %s" % _current_room())
 	_button(p, "Leave room", func(): GameEngine.leave())
+
+# ---- native builds offered by the web page (downloads/downloads.json next to index.html)
+func _build_app() -> void:
+	var p := _page_box("app")
+	_note(p, "Install the app for a smoother experience. Android: allow installing from this source when asked.")
+	_app_box = VBoxContainer.new()
+	_app_box.add_theme_constant_override("separation", 6)
+	p.add_child(_app_box)
+	_button(p, "Back", func(): _goto("home"))
+
+func _fetch_downloads() -> void:
+	if not OS.has_feature("web"):
+		return
+	var page := Session.page_base_url()
+	var base := Downloads.folder(page)
+	if base == "":
+		return
+	var req := HTTPRequest.new()
+	req.timeout = 8.0
+	add_child(req)
+	req.request_completed.connect(func(result: int, code: int, _h: PackedStringArray, body: PackedByteArray):
+		req.queue_free()
+		if result != HTTPRequest.RESULT_SUCCESS or code != 200:
+			return
+		var items := Downloads.parse(body.get_string_from_utf8(), page)
+		if items.is_empty():
+			return
+		for it in items:
+			_button(_app_box, "Download " + it.text, func(): OS.shell_open(it.url))
+		_app_btn.visible = true)
+	req.request(base + "downloads/downloads.json")
+
+# ---- saved games (host side; a lobby host and an offline player are both "the host")
+func _build_saves() -> void:
+	var p := _page_box("saves")
+	_note(p, "Saved games continue where you left off. The people in the room now take the saved human seats in the order they joined; empty seats are handled like players who left.")
+	_saves_box = VBoxContainer.new()
+	_saves_box.add_theme_constant_override("separation", 6)
+	p.add_child(_saves_box)
+	_button(p, "Import a save from the clipboard", func():
+		Clip.paste(func(text: String, ok: bool):
+			if not ok:
+				status.text = "The browser did not allow reading the clipboard."
+				return
+			var d := SaveGame.parse(text)
+			if d.has("error"):
+				status.text = d.error
+				return
+			var w := SaveGame.write(d)
+			status.text = str(w.error) if w.has("error") else "Imported"
+			_refresh_saves()))
+	_button(p, "Back", func(): _goto("lobby" if Session.hosting_room != "" or Session.manual else "bots"))
+
+func _refresh_saves() -> void:
+	for c in _saves_box.get_children():
+		c.queue_free()
+	var list := SaveGame.list_saves()
+	if list.is_empty():
+		_note(_saves_box, "No saved games yet. Use Save game in the game menu.")
+	for e in list:
+		var row := VBoxContainer.new()
+		var l := Label.new()
+		l.text = "%s - %s (%d of %d seats human)" % [e.name, str(e.saved).replace("T", " "), e.humans, e.players]
+		l.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+		row.add_child(l)
+		var hb := HBoxContainer.new()
+		var load_b := Button.new()
+		load_b.text = "Load"
+		load_b.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		load_b.pressed.connect(func():
+			var f := FileAccess.open(e.path, FileAccess.READ)
+			var d := SaveGame.parse(f.get_as_text()) if f != null else {"error": "Could not read the save"}
+			var err: String = d.error if d.has("error") else GameEngine.load_save(d)
+			if err != "":
+				status.text = err)
+		hb.add_child(load_b)
+		var del_b := Button.new()
+		del_b.text = "Delete"
+		del_b.pressed.connect(func():
+			SaveGame.delete(e.path)
+			_refresh_saves())
+		hb.add_child(del_b)
+		_touch.append(load_b)
+		_touch.append(del_b)
+		row.add_child(hb)
+		_saves_box.add_child(row)
 
 # ---- about: disclaimer, engine licenses, what each loaded pack says about its own license
 const ABOUT_TEXT := "CardGamer is provided as is, without warranty of any kind. Use it at your own risk.\n\nOnline play connects players directly to each other (WebRTC). The people you play with can see your network address, as with any peer-to-peer game. A relay or signaling server only helps you find each other; it does not see the game. Do not share rejoin codes or relay passwords.\n\nGame mods and asset packs are made by their authors, are not reviewed or endorsed by this project, and keep their own licenses. Packs hold images, sounds and data only; mods run in a restricted Lua sandbox on the host's device only.\n\nThird-party software used: Godot Engine (MIT), the Lua GDExtension and Lua (MIT), godot-webrtc-native (MIT). Full texts below and in LICENSES.md."
@@ -549,6 +680,8 @@ static func about_pack_lines(manifests: Array) -> String:
 
 # ---------------------------------------------------------------- which page, and keeping it right
 func _desired() -> String:
+	if _page == "saves" and RTCManager.is_host:
+		return "saves"
 	if RTCManager.is_host and (Session.hosting_room != "" or Session.manual):
 		return "lobby"
 	if Session.connected and not RTCManager.is_host:
@@ -574,6 +707,8 @@ func _apply(force: bool) -> void:
 	_shown = want
 	for n in _pages:
 		_pages[n].visible = n == want
+	if want == "saves":
+		_refresh_saves()
 	if want == "about":
 		_about_packs.text = about_pack_lines(_pack_manifests())
 	_head_name.visible = want == "home" or want == "online" or want == "manual" or want == "manual_join"
@@ -586,6 +721,7 @@ func _apply(force: bool) -> void:
 
 func _process(delta: float) -> void:
 	_apply(false)
+	_status_copy.visible = status.text.length() > 40   # long messages such as errors are the ones worth copying
 	if _shown == "lobby":
 		_lobby_clock += delta
 		if _lobby_clock > 0.4:

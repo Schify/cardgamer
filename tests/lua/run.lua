@@ -7,7 +7,7 @@ dofile("lua/cg_core.lua")
 T = dofile("tests/lua/lib.lua")
 T.filter = arg and arg[1]
 
-local files = { "test_json", "test_core", "test_hearts" }
+local files = { "test_json", "test_core", "test_hand", "test_hearts", "test_save" }
 for _, f in ipairs(files) do dofile("tests/lua/" .. f .. ".lua") end
 
 print(("\n%d passed, %d failed"):format(T.passed, T.failed))
