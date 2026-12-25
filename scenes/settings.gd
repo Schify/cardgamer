@@ -6,6 +6,7 @@ var panel: VBoxContainer
 var _touch: Array = []
 
 func _ready() -> void:
+	load("res://scenes/menu_style.gd").apply(self)
 	var scroll := ScrollContainer.new()
 	scroll.set_anchors_preset(Control.PRESET_FULL_RECT)
 	scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED

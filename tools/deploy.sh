@@ -11,13 +11,32 @@ cd "$(dirname "$0")/.."
 [ -f deploy.env ] && . ./deploy.env
 
 : "${DEPLOY_HOST:?set DEPLOY_HOST in deploy.env (the Pi name or address)}"
-DEPLOY_USER="${DEPLOY_USER:-pi}"
+DEPLOY_USER="${DEPLOY_USER-pi}"
 DEPLOY_WEB_DIR="${DEPLOY_WEB_DIR:-/var/www/cardgamer}"
 DEPLOY_RUST_TARGET="${DEPLOY_RUST_TARGET:-armv7-unknown-linux-musleabihf}"   # Pi 2/3/4 with a 32-bit OS
 DEPLOY_BUILD_WITH="${DEPLOY_BUILD_WITH:-cross}"                              # cross (needs Docker) or cargo (needs a linker for the target)
 DEPLOY_SERVICE="${DEPLOY_SERVICE:-cardgamer-bridge}"
 SSH_OPTS=( -o ConnectTimeout=10 ${DEPLOY_SSH_OPTS:-}) #-o BatchMode=yes
 REMOTE="$DEPLOY_USER@$DEPLOY_HOST"
+[ -n "${DEPLOY_USER:-}" ] || REMOTE="$DEPLOY_HOST"   # DEPLOY_USER= (empty): let ~/.ssh/config choose the user
+
+# Godot started from a launcher or menu does not inherit the shell's ssh agent, and BatchMode cannot ask for a
+# passphrase. So: use the agent we were given, else look for the usual keyring sockets.
+if [ -z "${SSH_AUTH_SOCK:-}" ] || [ ! -S "${SSH_AUTH_SOCK:-}" ]; then
+	for sock in "${DEPLOY_SSH_AUTH_SOCK:-}" "${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/keyring/ssh" "${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/gcr/ssh" \
+			"${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/ssh-agent.socket" "${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/openssh_agent"; do
+		if [ -n "$sock" ] && [ -S "$sock" ]; then export SSH_AUTH_SOCK="$sock"; break; fi
+	done
+fi
+if ! ssh "${SSH_OPTS[@]}" "$REMOTE" true 2>/tmp/deploy_ssh_err.$$; then
+	grep -v "post-quantum\|store now\|openssh.com/pq\|server may need" /tmp/deploy_ssh_err.$$ >&2 || true
+	rm -f /tmp/deploy_ssh_err.$$
+	echo "deploy: cannot log in to $REMOTE without a prompt (BatchMode). Usually Godot has no ssh agent: SSH_AUTH_SOCK='${SSH_AUTH_SOCK:-}'." >&2
+	echo "  fix: start Godot from a terminal where 'ssh-add -l' lists your key, or set DEPLOY_SSH_AUTH_SOCK=/path/to/agent.sock," >&2
+	echo "       or DEPLOY_SSH_OPTS='-o IdentityFile=~/.ssh/id_ed25519' for a key without a passphrase (see deploy.env.example)." >&2
+	exit 1
+fi
+rm -f /tmp/deploy_ssh_err.$$
 
 web() {
 	local dir="${1:?folder with the web export}"

@@ -40,7 +40,10 @@ static func ping_text(row: Dictionary) -> String:
 	var ms := float(row.get("ping", -1.0))
 	if ms < 0.0:
 		return "..."
-	return "%d ms%s" % [int(round(ms)), " relay" if bool(row.get("relay", false)) else ""]
+	var link := str(row.get("link", ""))
+	if link == "" and bool(row.get("relay", false)):
+		link = "probably relay"
+	return "%d ms%s" % [int(round(ms)), (" " + link) if link != "" else ""]
 
 static func _s(v, n: int) -> String:
 	return str(v).strip_edges().left(n) if (v is String or v is int or v is float) else ""
@@ -59,7 +62,8 @@ static func _clean_row(r) -> Dictionary:
 	return {"id": clampi(int(r.get("id", 0)) if (r.get("id", 0) is int or r.get("id", 0) is float) else 0, 0, 2147483647),
 		"seat": clampi(int(r.get("seat", 0)) if (r.get("seat", 0) is int or r.get("seat", 0) is float) else 0, 0, 64),
 		"name": _s(r.get("name", ""), 24), "host": _b(r.get("host", false)), "ready": _b(r.get("ready", false)),
-		"ping": ping, "relay": _b(r.get("relay", false)), "state": state}
+		"ping": ping, "relay": _b(r.get("relay", false)), "state": state,
+		"link": str(r.get("link", "")) if str(r.get("link", "")) in ["relay", "direct", "probably relay"] else ""}
 
 static func sanitize(d) -> Dictionary:
 	var out := {"rows": [], "game": {}}

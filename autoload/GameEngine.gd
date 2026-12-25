@@ -428,7 +428,7 @@ func _build_room() -> Dictionary:
 	for id in multiplayer.get_peers():
 		rows.append({"id": id, "seat": int(_peer_seat.get(id, 0)), "name": str(RTCManager.player_names.get(id, "Player %d" % id)),
 			"host": false, "ready": bool(_ready_peers.get(id, false)), "ping": RTCManager.peer_ping(id),
-			"relay": RTCManager.is_peer_likely_relay(id), "state": "connected"})
+			"relay": RTCManager.is_peer_likely_relay(id), "link": RTCManager.link_label(id), "state": "connected"})
 	if active:
 		for seat in _grace:     # a dropped player whose seat is being held
 			rows.append({"id": 0, "seat": int(seat), "name": str(seat_names[int(seat) - 1]) if int(seat) - 1 < seat_names.size() else "Seat %d" % seat,

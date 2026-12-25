@@ -69,6 +69,8 @@ func send_drag(id, gpos):
 	var now := Time.get_ticks_msec()
 	if !is_online() or now - _last_fast < FAST_MS:
 		return
+	if not Session.relay_drags and not multiplayer.is_server() and RTCManager.link_kind(1) == "relay":
+		return                       # this link is relayed (we know it from our own setting) and drags are switched off for those
 	_last_fast = now
 	var seat := GameEngine.local_seat if GameEngine.active else 0
 	fx_drag.rpc(id, drag_to_wire(gpos, _screen(), seat, GameEngine.seat_count))
@@ -78,7 +80,7 @@ func fx_drag(id, w):
 	if multiplayer.is_server():  # star topology: host relays to the other clients
 		var sender := multiplayer.get_remote_sender_id()
 		for p in multiplayer.get_peers():
-			if p != sender:
+			if p != sender and (Session.relay_drags or RTCManager.link_label(p) == ""):
 				fx_drag.rpc_id(p, id, w)
 	var c = cards.get(id)
 	if c:

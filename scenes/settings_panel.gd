@@ -17,6 +17,7 @@ func _ready() -> void:
 	_build_cards()
 	_build_sound()
 	_build_display()
+	_build_connection()
 	fit()
 
 func fit() -> void:
@@ -132,6 +133,28 @@ func _build_sound() -> void:
 	test.pressed.connect(func(): Sfx.play("notify"))
 	add_child(test)
 	_wide(test)
+
+# ---------------------------------------------------------------- connection
+var policy_pick: OptionButton
+var relay_drags_check: CheckButton
+func _build_connection() -> void:
+	_header("Connection")
+	policy_pick = OptionButton.new()
+	policy_pick.add_item("Automatic (direct if possible, relay if needed)")
+	policy_pick.add_item("Always through the relay (TURN)")
+	policy_pick.add_item("Direct only (never the relay)")
+	policy_pick.selected = ["auto", "relay", "direct"].find(RTCManager.ice_policy)
+	policy_pick.item_selected.connect(func(i): Session.set_policy(["auto", "relay", "direct"][i]))
+	add_child(policy_pick)
+	_wide(policy_pick)
+	_note("Applies to links made from now on. 'Always through the relay' is the way to test your TURN server: the player list then shows 'relay' with certainty. In automatic mode the list can only guess from the ping.")
+	relay_drags_check = CheckButton.new()
+	relay_drags_check.text = "Share live card dragging over relay links"
+	relay_drags_check.button_pressed = Session.relay_drags
+	relay_drags_check.toggled.connect(func(v): Session.set_relay_drags(v))
+	add_child(relay_drags_check)
+	_wide(relay_drags_check)
+	_note("Dragging is the chattiest traffic. Off: it is not sent over relayed links (moves still are).")
 
 # ---------------------------------------------------------------- display
 func _build_display() -> void:

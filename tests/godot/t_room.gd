@@ -11,7 +11,7 @@ func _check(ok: bool, what: String) -> void:
 func _ready() -> void:
 	_check(RoomState.ping_class(-1) == "none" and RoomState.ping_class(10) == "good" and RoomState.ping_class(59.9) == "good", "ping classes: none / good")
 	_check(RoomState.ping_class(60) == "ok" and RoomState.ping_class(119) == "ok" and RoomState.ping_class(120) == "bad", "ping classes: ok / bad boundaries")
-	_check(RoomState.ping_text({"ping": 34.4}) == "34 ms" and RoomState.ping_text({"ping": 150.0, "relay": true}) == "150 ms relay", "ping text, with relay marker")
+	_check(RoomState.ping_text({"ping": 34.4}) == "34 ms" and RoomState.ping_text({"ping": 150.0, "relay": true}) == "150 ms probably relay", "ping text, with relay marker")
 	_check(RoomState.ping_text({"ping": -1}) == "..." and RoomState.ping_text({"host": true, "ping": 0}) == "host" and RoomState.ping_text({"state": "away", "ping": 5}) == "away", "ping text: unknown, host, away")
 	_check(RoomState.ping_color(10) != RoomState.ping_color(200), "ping colours differ")
 
@@ -286,5 +286,31 @@ func _ready() -> void:
 	_check(DL.parse("x", "https://a.b/").is_empty() and DL.parse('{"android":{"file":"a.apk"}}', "file:///x").is_empty() and DL.folder("https://a.b") == "https://a.b/", "downloads: bad input ignored")
 	var SE2 = load("res://addons/build_stamp/stamp_export.gd")
 	_check(SE2.platform_of(PackedStringArray(["template_debug", "android", "arm64"])) == "android" and SE2.platform_of(PackedStringArray(["web"])) == "", "deploy: platform detection")
+	var RM = RTCManager
+	var hostc := "candidate:1 1 UDP 2122252543 192.168.1.5 50000 typ host"
+	var relc := "candidate:2 1 UDP 41885439 203.0.113.9 60000 typ relay raddr 0.0.0.0 rport 0"
+	var srfc := "candidate:3 1 UDP 1686052607 198.51.100.2 51000 typ srflx raddr 192.168.1.5 rport 50000"
+	_check(RM.candidate_type(hostc) == "host" and RM.candidate_type(relc) == "relay" and RM.candidate_type(srfc) == "srflx" and RM.candidate_type("junk") == "", "ice: candidate types")
+	var cl: Array = [{"name": hostc}, {"name": relc}, {"name": srfc}]
+	_check(RM.filter_candidates(cl, "relay").size() == 1 and RM.filter_candidates(cl, "direct").size() == 2 and RM.filter_candidates(cl, "auto").size() == 3, "ice: policy filters candidates")
+	var sdpx := "v=0\na=candidate:1 1 UDP 1 1.2.3.4 5 typ host\na=candidate:2 1 UDP 1 9.9.9.9 5 typ relay\nm=application\n"
+	_check(not RM.filter_sdp(sdpx, "relay").contains("typ host") and RM.filter_sdp(sdpx, "relay").contains("typ relay") and RM.filter_sdp(sdpx, "direct").contains("typ host") and not RM.filter_sdp(sdpx, "direct").contains("typ relay") and RM.filter_sdp(sdpx, "auto") == sdpx and RM.filter_sdp(sdpx, "relay").contains("m=application"), "ice: policy filters sdp lines")
+	var tc: Dictionary = RM.count_types(cl, sdpx)
+	_check(tc.get("host") == 2 and tc.get("relay") == 2 and tc.get("srflx") == 1, "ice: type counts")
+	var sv_policy: String = RM.ice_policy
+	RM.ice_policy = "auto"
+	RM._remote_types[77] = {"relay": 2}
+	RM._remote_types[78] = {"relay": 1, "host": 1}
+	_check(RM.link_kind(77) == "relay" and RM.link_kind(78) == "" and RM.link_label(78) == "", "ice: a peer that offered only relay candidates means a relay link")
+	RM.ice_policy = "direct"
+	_check(RM.link_kind(78) == "direct", "ice: direct-only policy is known to be direct")
+	RM.ice_policy = "relay"
+	_check(RM.link_kind(78) == "relay", "ice: relay policy is known to be relay")
+	RM.ice_policy = sv_policy
+	RM._remote_types.erase(77)
+	RM._remote_types.erase(78)
+	_check(Session.clean_policy("x") == "auto" and Session.clean_policy("relay") == "relay", "ice: policy names are validated")
+	var RS = load("res://scenes/room_state.gd")
+	_check(RS.ping_text({"state": "connected", "ping": 40.0, "link": "relay"}) == "40 ms relay" and RS.ping_text({"state": "connected", "ping": 40.0, "relay": true}) == "40 ms probably relay" and RS.ping_text({"state": "connected", "ping": 40.0}) == "40 ms", "room: link label in the roster")
 	print("RESULT: %s" % ("PASS" if _fails == 0 else "%d FAILED" % _fails))
 	get_tree().quit(_fails)

@@ -155,7 +155,7 @@ func _menu() -> void:
 		if c.custom_minimum_size.y < 44.0:
 			tall_enough = false
 	_check(tall_enough, "menu: every control is at least 44 px tall (touch target)")
-	var scroll: ScrollContainer = menu.get_child(0)
+	var scroll: ScrollContainer = menu.find_children("*", "ScrollContainer", false, false)[0]
 	_check(scroll.horizontal_scroll_mode == ScrollContainer.SCROLL_MODE_DISABLED, "menu: never scrolls sideways")
 	# resize the window; the column follows
 	var before := win.size
@@ -365,7 +365,7 @@ func _menu_pages() -> void:
 	var pings := []
 	for l in menu._lobby_pings.values():
 		pings.append(l.text)
-	_check(pings == ["host", "142 ms relay"], "lobby: a joined player sees everybody with ping and relay marker (%s)" % str(pings))
+	_check(pings == ["host", "142 ms probably relay"], "lobby: a joined player sees everybody with ping and relay marker (%s)" % str(pings))
 	_check(menu._lobby_game.visible and menu._lobby_game.text.contains("Hearts") and menu._lobby_game.text.contains("4 players"), "lobby: a joined player sees the host's game choice")
 	GameEngine.room = {"rows": [], "game": {}}
 	_check(only.call("lobby") and menu._lobby_wait.visible and not menu._lobby_pick.box.visible, "menu pages: a joined player waits for the host, with no host controls")

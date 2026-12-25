@@ -29,6 +29,7 @@ var connected := false                 # linked to the host right now (client si
 var turn_url := ""                     # optional relay server (TURN) for strict networks: "turn:host:3478" (or turns:)
 var turn_user := ""
 var turn_pass := ""
+var relay_drags := true                # send/forward the live card-drag motion over relayed links (it is the chatty part)
 var manual := false                    # connected by copy/paste codes instead of the bridge: no automatic rejoin
 var auto_rejoin := false               # set when the page URL carried a rejoin link
 
@@ -82,6 +83,17 @@ func _apply_turn() -> void:
 		RTCManager.configure_turn([turn_url], turn_user, turn_pass)
 	else:
 		RTCManager.ice_servers = [{"urls": ["stun:stun.l.google.com:19302"]}]
+
+static func clean_policy(p: String) -> String:
+	return p if p in ["auto", "relay", "direct"] else "auto"
+
+func set_policy(p: String) -> void:
+	RTCManager.ice_policy = clean_policy(p)
+	_save()
+
+func set_relay_drags(v: bool) -> void:
+	relay_drags = v
+	_save()
 
 func set_player_name(n: String) -> void:
 	player_name = n.strip_edges().left(24)
@@ -238,6 +250,8 @@ func _load() -> void:
 	turn_user = str(cfg.get_value("turn", "user", ""))
 	turn_pass = str(cfg.get_value("turn", "pass", ""))
 	_apply_turn()
+	RTCManager.ice_policy = clean_policy(str(cfg.get_value("net", "policy", "auto")))
+	relay_drags = bool(cfg.get_value("net", "relay_drags", true))
 	_room_time = float(cfg.get_value("room", "time", 0.0))
 	_save()
 
@@ -251,6 +265,8 @@ func _save() -> void:
 	cfg.set_value("turn", "user", turn_user)
 	cfg.set_value("turn", "pass", turn_pass)
 	cfg.set_value("room", "time", _room_time)
+	cfg.set_value("net", "policy", RTCManager.ice_policy)
+	cfg.set_value("net", "relay_drags", relay_drags)
 	cfg.save(PATH)
 
 func _persist() -> void:      # called once the bridge confirmed we are in the room

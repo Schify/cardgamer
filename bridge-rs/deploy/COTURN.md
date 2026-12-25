@@ -57,3 +57,10 @@ A TURN server is an open traffic forwarder if you let it be. What stops that her
 Why the game can't ship a fixed default password: anything embedded in a web build is public. The bridge hands out
 per-session credentials instead, so the only "default" the clients need is the bridge address. Set `TURN_URLS` on the bridge
 to `turn.<your domain>` and every player who uses that bridge gets the relay automatically.
+
+## Is a player really using the relay?
+WebRTC in Godot does not report which path won, so the player list guesses from the ping ("probably relay"). To be certain, use
+Settings → Connection → "Always through the relay" on a device: it then only offers and accepts TURN candidates, so its link is
+relayed or fails (which means TURN is not working). The host sees "relay" without "probably" for such a player, and also when a
+player offered only relay candidates. "Direct only" does the opposite. Live card dragging over relay links can be switched off in the
+same place; the host then also stops forwarding drags to relayed players.

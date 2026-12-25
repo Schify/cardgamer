@@ -60,6 +60,7 @@ var _rejoin_btn: Button
 var _rejoin_box: Control
 
 func _ready():
+	load("res://scenes/menu_style.gd").apply(self)
 	var scroll := ScrollContainer.new()
 	scroll.set_anchors_preset(Control.PRESET_FULL_RECT)
 	scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
@@ -75,7 +76,8 @@ func _ready():
 	var title := Label.new()
 	title.text = "CardGamer"
 	title.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	title.add_theme_font_size_override("font_size", 32)
+	title.add_theme_font_size_override("font_size", 40)
+	title.add_theme_color_override("font_color", load("res://scenes/menu_style.gd").COLORS.accent)
 	_col.add_child(title)
 	status.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	status.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER

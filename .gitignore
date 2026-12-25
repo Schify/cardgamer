@@ -19,3 +19,5 @@ deploy.env
 .deploy_downloads/
 .deploy_bridge_hash
 texture/playing-cards
+.deploy_downloads/**
+texture/playing-cards

@@ -69,6 +69,81 @@ func peer_ping(id: int) -> float:
 		sum += float(v)
 	return sum / samples.size()
 
+# ---- which kinds of ICE candidates this device offers and accepts ("auto" | "relay" | "direct")
+# "relay": only TURN candidates are used, so the link is certainly relayed. "direct": relay candidates are dropped.
+# The WebRTC classes expose no "which path won", so forcing a policy is the one way to be sure what a link is.
+var ice_policy := "auto"
+var _remote_types: Dictionary = {}   # peer id -> {"host": n, "srflx": n, "relay": n, ...} of what that peer offered us
+
+static func candidate_type(line: String) -> String:
+	var i := line.find(" typ ")
+	if i < 0:
+		return ""
+	var rest := line.substr(i + 5).strip_edges()
+	return rest.split(" ")[0].to_lower()
+
+static func policy_allows(policy: String, typ: String) -> bool:
+	match policy:
+		"relay":
+			return typ == "relay"
+		"direct":
+			return typ != "relay"
+	return true
+
+# an SDP without the candidate lines this policy does not allow
+static func filter_sdp(sdp: String, policy: String) -> String:
+	if policy == "auto" or not sdp.contains("a=candidate:"):
+		return sdp
+	var out: PackedStringArray = []
+	for l in sdp.split("\n"):
+		var t := l.strip_edges()
+		if t.begins_with("a=candidate:") and not policy_allows(policy, candidate_type(t)):
+			continue
+		out.append(l)
+	return "\n".join(out)
+
+static func filter_candidates(cands: Array, policy: String) -> Array:
+	if policy == "auto":
+		return cands
+	return cands.filter(func(c): return policy_allows(policy, candidate_type(str(c.get("name", "")))))
+
+# counts of candidate types in a list and an SDP
+static func count_types(cands: Array, sdp := "") -> Dictionary:
+	var n := {}
+	for c in cands:
+		var t := candidate_type(str(c.get("name", "")))
+		if t != "":
+			n[t] = int(n.get(t, 0)) + 1
+	for l in sdp.split("\n"):
+		var t2 := l.strip_edges()
+		if t2.begins_with("a=candidate:"):
+			var k := candidate_type(t2)
+			if k != "":
+				n[k] = int(n.get(k, 0)) + 1
+	return n
+
+# "relay" / "direct" when we know, "" when it is only a guess. A link is certainly relayed when either side offers only relay
+# candidates; it is certainly direct only when our own policy forbids relays.
+func link_kind(id: int) -> String:
+	if ice_policy == "relay":
+		return "relay"
+	var t: Dictionary = _remote_types.get(id, {})
+	if not t.is_empty() and int(t.get("relay", 0)) == t.values().reduce(func(a, b): return a + b, 0):
+		return "relay"
+	if ice_policy == "direct":
+		return "direct"
+	return ""
+
+func _note_remote(id: int, cands: Array, sdp := "") -> void:
+	_remote_types[id] = count_types(cands, sdp)
+
+# What to show next to a player: "relay", "direct", "probably relay" or "" (looks direct).
+func link_label(id: int) -> String:
+	var k := link_kind(id)
+	if k != "":
+		return k
+	return "probably relay" if is_peer_likely_relay(id) else ""
+
 func is_peer_likely_relay(id: int) -> bool:
 	return _relay_guess.get(id, false)
 
@@ -177,6 +252,7 @@ func reset() -> void:
 	_coord_connect_started_at = 0.0
 	_pending_handshakes.clear()
 	_rtt_samples.clear()
+	_remote_types.clear()
 	_ping_sent_at.clear()
 	_relay_guess.clear()
 	_next_manual_client_id = 2
@@ -334,6 +410,9 @@ func manual_accept_join_offer(blob: String) -> int:
 	# WebRTCPeerConnection has no separate create_answer() call: setting a
 	# remote description of type "offer" makes it generate the answer on
 	# its own and fire session_description_created(type="answer", ...).
+	_note_remote(remote_id, parsed.candidates, parsed.sdp)
+	parsed["candidates"] = filter_candidates(parsed.candidates, ice_policy)
+	parsed["sdp"] = filter_sdp(parsed.sdp, ice_policy)
 	var err := pc.set_remote_description("offer", parsed.sdp)
 	if err != OK:
 		last_error = "The player's code was refused by WebRTC (error %d)" % err
@@ -363,6 +442,9 @@ func manual_accept_answer(blob: String) -> String:
 			last_error = "This reply was already used. Make a new code for a new attempt."
 		else:
 			var pc: WebRTCPeerConnection = handshake["pc"]
+			_note_remote(HOST_ID, parsed.candidates, parsed.sdp)
+			parsed["candidates"] = filter_candidates(parsed.candidates, ice_policy)
+			parsed["sdp"] = filter_sdp(parsed.sdp, ice_policy)
 			var err := pc.set_remote_description("answer", parsed.sdp)
 			if err != OK:
 				last_error = "The reply was refused by WebRTC (error %d). Is it the reply to THIS code?" % err
@@ -395,11 +477,13 @@ func _on_sdp_created(type_: String, sdp: String, remote_id: int) -> void:
 	var pc: WebRTCPeerConnection = handshake["pc"]
 	pc.set_local_description(type_, sdp)
 	handshake["desc_type"] = type_
-	handshake["sdp"] = sdp
+	handshake["sdp"] = filter_sdp(sdp, ice_policy)
 
 func _on_ice_candidate(media: String, index: int, name: String, remote_id: int) -> void:
 	var handshake = _pending_handshakes.get(remote_id)
 	if handshake == null:
+		return
+	if not policy_allows(ice_policy, candidate_type(name)):
 		return
 	handshake["candidates"].append({"media": media, "index": index, "name": name})
 
@@ -416,8 +500,10 @@ func _handle_incoming_signal(from_id: int, payload: Dictionary) -> void:
 		_pending_handshakes[from_id] = {"pc": pc, "candidates": [], "role": "answer", "done": false, "coord": true, "t0": Time.get_ticks_msec()}
 		pc.session_description_created.connect(_on_sdp_created.bind(from_id))
 		pc.ice_candidate_created.connect(_on_ice_candidate.bind(from_id))
-		pc.set_remote_description("offer", payload.get("sdp", ""))
-		for c in payload.get("candidates", []):
+		var in_c: Array = payload.get("candidates", [])
+		_note_remote(from_id, in_c, str(payload.get("sdp", "")))
+		pc.set_remote_description("offer", filter_sdp(str(payload.get("sdp", "")), ice_policy))
+		for c in filter_candidates(in_c, ice_policy):
 			pc.add_ice_candidate(c.get("media", ""), int(c.get("index", 0)), c.get("name", ""))
 		# The answer is generated automatically by set_remote_description above; _on_sdp_created fires once it is
 		# ready and _process sends it through the bridge when gathering has finished.
@@ -426,8 +512,10 @@ func _handle_incoming_signal(from_id: int, payload: Dictionary) -> void:
 		if handshake == null:
 			return
 		var pc: WebRTCPeerConnection = handshake["pc"]
-		pc.set_remote_description("answer", payload.get("sdp", ""))
-		for c in payload.get("candidates", []):
+		var in_c2: Array = payload.get("candidates", [])
+		_note_remote(from_id, in_c2, str(payload.get("sdp", "")))
+		pc.set_remote_description("answer", filter_sdp(str(payload.get("sdp", "")), ice_policy))
+		for c in filter_candidates(in_c2, ice_policy):
 			pc.add_ice_candidate(c.get("media", ""), int(c.get("index", 0)), c.get("name", ""))
 
 
